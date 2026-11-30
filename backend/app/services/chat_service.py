@@ -162,13 +162,15 @@ def _strip_markers(text: str) -> str:
 def _source(i: int, c: RetrievedChunk) -> Source:
     body = (f"Q: {c.question} — " if c.question else "") + re.sub(r"^Q: .*?\nA: ", "", c.text, flags=re.S)
     body = re.sub(r"\s+", " ", body).strip()
-    title = c.doc_title if c.section in (c.doc_title, "") else f"{c.doc_title} — {c.section}"
+    # YouTube metadata is shown unmodified: exact title, no excerpt of our filtered description.
+    video = bool(c.extra) and c.extra.get("source_kind") == "video"
+    title = c.doc_title if video or c.section in (c.doc_title, "") else f"{c.doc_title} — {c.section}"
     return Source(
         id=i,
         title=title[:160],
         source_file=c.source_file,
         section=c.section,
-        snippet=body[:240] + ("…" if len(body) > 240 else ""),
+        snippet="" if video else body[:240] + ("…" if len(body) > 240 else ""),
         url=next((u for u in c.urls if u.startswith(("https://", "http://"))), None),
         score=c.score,
         time_sensitive=c.time_sensitive,

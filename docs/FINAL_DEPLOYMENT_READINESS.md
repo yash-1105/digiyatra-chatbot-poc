@@ -9,29 +9,34 @@ Each was reproduced by a failing test before the fix.
 | Defect | Effect in production | Fix |
 |---|---|---|
 | A source is due one interval after it *finishes*, which is just after the next cron start | Weekly sources refreshed every 2 weeks and fortnightly sources every 3 (`[0,2,0,2]` due instead of `[1,2,1,2]`) | 12-hour due grace (`DUE_GRACE`) |
-| `captions.list` is documented as OAuth-only, and a refusal (401/403/404) failed the whole YouTube source | With an API key, video discovery could fail entirely | Track listing is optional and stops after one refusal. Availability comes from `videos.list` (`contentDetails.caption`) |
+| `captions.list` is documented as OAuth-only, and a refusal (401/403/404) failed the whole YouTube source | With an API key, video discovery could fail entirely | `captions.list` is **no longer called**. Availability comes from `videos.list` (`contentDetails.caption`) |
 | The video cap also dropped known videos | Once the channel passed 60 videos, live videos could be marked withdrawn and the backlog skipped | Known videos are always refreshed. The cap limits new videos per run, and the cursor waits for the backlog |
-| Unstable metadata (`discovered_via`, empty `caption_tracks`) changed the content hash | Unchanged videos were queued for review again | Stable provenance; empty values omitted |
+| Unstable metadata (`discovered_via`, `caption_tracks`) changed the content hash | Unchanged videos were queued for review again | Stable provenance; `caption_tracks` is no longer stored |
+| YouTube API data had no retention limit, and deleting a published record would have broken the publication digest, so the API would have kept serving the old index | Policy breach; deleted data could still be served | §3.1 |
+| If every oEmbed check failed, the run counted as a success and wasn't retried for 14 days. An older test expected this | Failures looked like refreshes | It now fails and is retried weekly; that test was corrected |
+| A video that returned, or whose metadata changed back, was blocked by its old row | It could not be served again | It returns to the review queue |
 | One unavailable playlist (403/404) failed the source | No YouTube update | That playlist is skipped and counted |
 | Video descriptions were not screened | Injection text or usage statistics could be stored | Statistics stripped; descriptions with injection text dropped |
 | The API key was sent in the URL and missing from the log redactor | No leak found (`httpx` is held at WARNING), but URLs are easily exposed | `X-Goog-Api-Key` header, never forwarded on redirects; key added to the redactor |
 
-**Runbook defect (not a code change): rolling back the image alone causes an outage.** After migration 0006, the previous image exits at start-up with `Can't locate revision identified by '0006_social_media_sources'`. This was reproduced on SQLite and PostgreSQL. Use §8.
+**Runbook defect (not a code change): rolling back the image alone causes an outage.** Once the new migrations are applied (now up to 0007), the previous image exits at start-up with `Can't locate revision identified by '0007_youtube_retention'`. This was reproduced on SQLite and PostgreSQL. Use §8.
 
 ## 2. Test results (2026-11-30, after the fixes)
 
 | Check | Result |
 |---|---|
-| Backend, offline | **687 passed**, 5 skipped (PostgreSQL-only), 15 live tests deselected, 0 failed |
-| PostgreSQL 16.2 (local socket only) | **155 passed** (sync, review, social, history, admin, analytics, API), then **79 passed** (enrichment, FAQ, security, PostgreSQL-only). The 5 PostgreSQL-only tests are in both runs |
-| Ruff; frontend typecheck, lint and production build | Pass |
+| Backend, offline | **716 passed**, 7 skipped (PostgreSQL-only), 15 live tests deselected, 0 failed. One test (no video titles sent to AI providers) was added after that run and passed separately; the application code didn't change |
+| PostgreSQL 16.2 (local socket only) | **260 passed** in one run: the PostgreSQL-only, retention, sync, review, social, history, admin, analytics, API, enrichment, FAQ and security tests |
+| Ruff | Pass |
+| Frontend typecheck, lint and production build | Pass (run before the retention change, which doesn't touch frontend code) |
 | Expanded evaluation, **mocked** models: 92 intents × 3 providers × English/Hindi/Hinglish | 828/828, 0 critical failures |
 | Browser E2E, **mocked** models, desktop and mobile | 27/27, 0 outbound attempts |
 | `pip-audit` (lockfile), `npm audit --omit=dev` | No known vulnerabilities |
-| Rollback drill, 0004 → 0006 → stamp 0004 → old code's migration step → stamp 0006 → new code's migration step | Pass on SQLite and PostgreSQL; all 12 source rows kept. Only the migration step was run, not the full API |
+| Rollback drill on PostgreSQL: 0004 → 0007 → delete YouTube API data → stamp 0004 → old code's migration step → stamp 0007 → new code's migration step | Pass. All 12 source rows and the non-API record were kept, and the API record was deleted. Only the migration step was run, not the full API |
 
 **Not verified:**
 - Live answers from any of the three models: there are no provider keys on this server.
+- Retention in real time: the tests use a simulated clock, and nothing has run on Railway.
 - The real YouTube key: it can't be read from here, and no request was made with it. A request with a *fake* key confirmed only that Google reads the header.
 - The Docker image build, and any current Railway or Vercel setting.
 
@@ -39,8 +44,60 @@ Each was reproduced by a failing test before the fix.
 
 - **Configuration:** `Settings.youtube_api_key` reads `YOUTUBE_API_KEY` (tested). An empty value falls back to oEmbed.
 - **Discovery (mocked tests):** uploads, up to 10 playlists (first 50 items each), descriptions, duration, language, publication date and the caption flag. Only public videos on the official channel ID are accepted. Runs are fortnightly and incremental. Videos stay metadata-only and captions are never downloaded.
-- **Quota:** usually about 5–20 units per run. `captions.list` costs 50 units per attempt, with at most 10 attempts per run, so a run should stay under about 550 of the default 10,000 units a day (retries excluded).
-- **Retention:** Google's developer policies appear to require non-authorised data to be refreshed or deleted within 30 days. That wording came from a summary, so **confirm it before launch**. A 14-day refresh fits that limit, but if YouTube sync fails for nearly 30 days, fix it or remove the stored data. Nothing deletes it automatically.
+- **Quota:** usually about 5–20 units per run out of the default 10,000 a day. Each call costs 1 unit (retries excluded).
+
+### 3.1 Data retention (Developer Policies III.E.4.d)
+
+The policy page (last updated 2026-11-06) was read directly on 2026-11-30. Non-authorised data may be stored "not longer than 30 calendar days"; after that, the client "must either delete or refresh the stored data."
+
+| Time since the last confirmed refresh | What happens |
+|---|---|
+| 14 days | Normal refresh. A failure is retried at each weekly run (days 21 and 28) |
+| **22 days** | Hidden on every request and left out of index builds. The browser keeps chat history for 7 days, so a copy shown just before this expires by day 29 |
+| **29 days** | Every stored version is deleted, whatever its status, with a one-day margin |
+
+- **Refresh time:** `official_record.refreshed_at` (migration 0007) is the last time YouTube returned **exactly that content**. If it is empty, the first fetch time applies. Failed attempts never change it, and a newer version doesn't extend an older one. **Review changed videos within 22 days**: the version being served is no longer being refreshed and will be hidden.
+- **What counts as YouTube API data:** every YouTube video record. oEmbed metadata is included as a precaution, because Google's pages don't say whether oEmbed is covered. Data API fields are no longer carried over when only oEmbed is used.
+- **What is kept:** the approved corpus (including its video links), the account registry and authorised transcripts. Transcripts no longer copy the API's title or date; use `--title` for a title supplied by the office.
+- **Deletion:** one transaction deletes the records, removes them from **every** publication and recalculates its digest, and clears the source's cursor and hash. Other published records can still be served and rolled back to. `sync-rollback` runs this clean-up first. A publication that was already invalid stays invalid.
+- **Index copies:** a refresh, expiry or deletion triggers an index rebuild. Older copies are deleted after 60 seconds, including the start-up index if it holds YouTube data. In-place rebuilds also remove LanceDB's old versions. The FAQ cache never holds this data. YouTube titles aren't sent to the AI providers or kept in the server's conversation memory: the video line is added after the answer is saved, and earlier assistant text from the browser is ignored (tested).
+- **When it runs:**
+  - The time limit is checked on **every request**, using the local clock and no database or network call.
+  - The API cleans up **at start-up and every hour**, even with serving off. It doesn't need YouTube, the weekly job or chat traffic, and makes no external request.
+  - Every `sync-*` command, `ops-report` and `youtube-retention` also cleans up, including a scheduled run with source lookup turned off.
+- **If clean-up fails:** it is logged and retried hourly, and lapsed data stays hidden. Index copies have 7 days of retries before the deletion deadline; database deletion has one day before the 30-day limit. **If the API is stopped or asleep and no sync command runs for longer than that, nothing can delete the data.** Keep the API running, or run `python -m app.cli youtube-retention`.
+- **Recovery:** the next successful sync stores the videos again. Records deleted at the deadline lose their review decisions, including rejections, so those videos **need review again**. Without an API key, IDs that came only from an operator's list must be imported again.
+- **Monitoring:** `youtube-retention`, `ops-report` and `sync-status` show the oldest refresh, the next deadlines and anything overdue. `overdue_for_deletion` must be 0. `youtube-retention --delete-all` deletes all of it immediately.
+
+**Copies the code can't delete:**
+- **Database backups:** a Railway monthly backup is kept for 89 days, longer than the limit. Once YouTube syncing starts, use daily (6 days) or weekly (27 days) backups. A backup can already contain data up to 29 days old, so even these can go past 30 days. **The owner needs to decide how to handle this before enabling YouTube.** Delete manual backups and dumps promptly. After a restore, run `youtube-retention` before serving. The pre-deployment backup (§7 step 0) is taken before any YouTube data exists.
+- **Browser history:** it is removed the next time the site loads or saves history. A browser that never reopens the site keeps its copy.
+- **Operator copies:** exports no longer include YouTube API records, and imports skip any in older bundles. Review packs hold only their record IDs and hashes; read the metadata with `sync-pending`, and don't save its output. Delete packs and any older exports after use.
+- **PostgreSQL:** deleted rows can't be queried, but their disk space is reused only after normal vacuuming. Write-ahead logs and any point-in-time recovery have their own retention. Check those settings too.
+
+### 3.2 Other YouTube API policy requirements
+
+This is a technical review, not legal advice. "Met" refers to this code, not to Google's approval.
+
+| Requirement | Status |
+|---|---|
+| **III.A.1:** link to YouTube's Terms of Service, and say in our own terms that users agree to them | **Not met.** Neither is on the site |
+| **III.A.2:** users must agree to a privacy policy before using the features. It must be easy to find, say that YouTube API Services are used, link to Google's Privacy Policy, and explain data use, sharing and device storage | **Not met.** The site links only to the Digi Yatra Foundation's policy. This POC needs its own, approved by the owner |
+| **III.F.2 and Branding Guidelines:** show YouTube as the source using its brand features, and link back | **Partly met.** Video sources are labelled "YouTube video" and link to YouTube. Text alone may not meet the brand-feature rule, so check the Branding Guidelines, including video links in the answer text |
+| **Policy guide and III.I.4:** show titles unmodified, and don't modify or replace API content | **Fixed for display; storage needs review.** Sources show the exact title, with no description excerpt and no invented publication date. Stored descriptions are still filtered for safety; they aren't shown or used to choose videos, but are indexed. Confirm that this is allowed, or stop storing them |
+| **Policy guide:** don't "merge or combine" API data with other data | **Needs review.** Video recommendations are separate and never used as evidence, but they appear in the same answer and Sources list as other material |
+| **III.E.4:** keep data current, with no derived metrics | **Met for this design.** Refreshed every 14 days; no statistics are requested and no metrics are created. Delayed review can leave a changed title out of date for up to 22 days, so review changes promptly |
+| **III.E.1, III.E.6 and III.I.7:** no audiovisual downloads, scraping or separated audio | **Met.** No captions or media are downloaded; transcripts come only from the organisation |
+| **III.I.14:** use only YouTube API Services to access API data | **Needs review.** With a key, scheduled syncing uses only the Data API. oEmbed is used without a key and by `sync-import-videos`. Its status is undocumented, so prefer the Data API and avoid that import until this is settled |
+| **III.D.1:** exactly one Google Cloud API project for this app, and confidential credentials | **Credentials met in the code** (§3). The owner must confirm the project is used only by this app |
+| **III.D.3, ToS §15:** no quota circumvention | **Met in the code.** Low usage and one key |
+| **III.D.4:** access may be reduced after 90 inactive days | The 14-day sync keeps it active once enabled |
+| **Authorised-data rules** (OAuth consent, revocation) | **Not applicable.** The code doesn't use OAuth or YouTube user accounts |
+| **Requests to delete stored user data** (III.E.4.g) | Include a contact and a deletion process in the privacy policy. The app stores no YouTube user data; chat can be cleared in the browser |
+| **Player and Made for Kids rules** | **Not applicable to the current design.** There is no embedded player; review these rules before adding one |
+| **AI and machine learning** | Not found in the pages reviewed. That is not permission, so check again before launch. YouTube titles aren't sent to the AI providers (§3.1) |
+
+**Launch gate:** before making YouTube metadata available to the public, the owner must settle the **Not met**, **Partly met** and **Needs review** items, and the backup decision above. Until then, keep YouTube turned off: leave `YOUTUBE_API_KEY` off `knowledge-sync` **and** run `python -m app.cli sync-disable yt-channel-digiyatrafoundation` before the first sync. Without a key, the source would otherwise use oEmbed. Don't run `sync-import-videos` either. The rest of the release can go ahead.
 
 **Which service needs the key:** only `knowledge-sync`. The API never calls YouTube, and Vercel must never have the key. First check where the variable is now (names only; don't reveal the value):
 
@@ -106,7 +163,7 @@ Don't change the Postgres service, domains, other variables, billing or spending
 
 ## 6. Merge, package and access status
 
-- **Merge:** `main` (`7353a9d`) is an ancestor of the feature branch, so the merge is a fast-forward with no conflicts. Migrations 0001–0006 are in one chain.
+- **Merge:** `main` (`7353a9d`) is an ancestor of the feature branch, so the merge is a fast-forward with no conflicts. Migrations 0001–0007 are in one chain.
 - **Private files and secrets:** path and secret-pattern scans of every branch commit were clean. The only `.env` files tracked are the `.env.example` templates.
 - **Unfinished code:** a marker search (TODO, FIXME, NotImplemented) of the backend app and frontend source found nothing.
 - **Automatic deploys:** GitHub shows no deployments or commit statuses, so there is no sign of any. The token can't list webhooks. **Before merging, check that neither Railway nor Vercel deploys `main` automatically.** A GitHub build of the backend has no private corpus.
@@ -130,7 +187,7 @@ On the MacBook, check the existing logins with `railway whoami` and `vercel whoa
 
 **0. Before starting**
 - Check for automatic deploys (§6), spending headroom, and the Railway and Vercel project and service names.
-- In Railway, open the Postgres volume's Backups tab. Take a manual backup and confirm it is listed. If backups aren't available on this plan, make a private `pg_dump` from the MacBook. **Don't continue without a backup.**
+- In Railway, open the Postgres volume's Backups tab. Take a manual backup and confirm it is listed. If backups aren't available on this plan, make a private `pg_dump` from the MacBook. **Don't continue without a backup.** Once YouTube syncing is on, backups must also follow §3.1.
 - Record the current backend and Vercel deployment IDs, the release commit, and the current 119-chunk health result.
 
 **1. Merge:**
@@ -147,20 +204,22 @@ railway up .cache/railway-context --path-as-root --no-gitignore --project <proje
 ```
 This is also the first real Docker build. If the build fails, the database is untouched.
 
-**3. Migrations:** `start.sh` applies 0005 and 0006 before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
+**3. Migrations:** `start.sh` applies 0005, 0006 and 0007 before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
 
 **4. Existing knowledge:** confirm 119 corpus chunks, plus admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
 
-**5. Reviewed supplemental knowledge:** there is **nothing human-reviewed to import yet**. The local database's 15 `verified` records were auto-approved by a development-only setting. Collecting records in production (step 9) is simpler. If a bundle is needed later, always use `--as-pending`:
+**5. Reviewed supplemental knowledge:** there is **nothing human-reviewed to import yet**. The local database's 15 `verified` records were auto-approved by a development-only setting and don't name a reviewer.
+- **Correction:** an earlier version of this document said a plain import would carry them over as verified. That was wrong: `sync-import-bundle` changes any approval without a named reviewer to `pending_review`. Seven of the 15 are YouTube videos, which are no longer exported.
+- **Plan:** collecting records in production (step 9) is simpler. If a bundle is needed later, `--as-pending` is still recommended, because it also sends reviewer-approved records back for review:
 ```bash
 python -m app.cli sync-import-bundle <file> --as-pending --dry-run
 python -m app.cli sync-import-bundle <file> --as-pending
 ```
-Then a named reviewer decides. The first YouTube API run will add detail to any imported oEmbed videos and queue new versions for review.
+Then a named reviewer decides.
 
 **6. Deploy the frontend after the backend:** use the existing Vercel project (Root Directory `frontend`) and the MacBook's existing link. Check the project name, then run the same production command as before (`vercel --prod`). No new variables are needed. From reading the code, the new frontend also works with the previous backend: the new response fields are optional and clearing server context is best-effort.
 
-**7–8. Create `knowledge-sync`** with the §5 settings and lookup set to `false`. Add the key as described in §3, then deploy:
+**7–8. Create `knowledge-sync`** with the §5 settings and lookup set to `false`. Add the key as described in §3 **only after the §3.2 launch gate is cleared**. Until then, in the running backend container, run `python -m app.cli sync-disable yt-channel-digiyatrafoundation`. Then deploy:
 ```bash
 railway up .cache/railway-context-sync --path-as-root --no-gitignore --project <project-id> --environment production --service knowledge-sync --detach
 ```
@@ -171,8 +230,8 @@ Confirm that no source was fetched. Leave the cron schedule unset until step 9 s
 railway cron run --project <project-id> --environment production --service knowledge-sync
 ```
 - **Process:** it must exit. Exit codes 1 and 2 need investigating.
-- **Logs:** look at the failure reasons. `youtube_caption_tracks_unavailable` is acceptable. `budget_exhausted_remaining` means some sources are still due, so run it once more. The Foundation site is expected to be blocked.
-- **YouTube:** the source's `quota_note` should say "units used". If it says the key isn't configured, the job used oEmbed.
+- **Logs:** look at the failure reasons. `budget_exhausted_remaining` means some sources are still due, so run it once more. The Foundation site is expected to be blocked.
+- **YouTube (only if enabled):** `youtube-retention` should show `overdue_for_deletion: 0`. The source's `quota_note` should say "units used". If it says the key isn't configured, the job used oEmbed.
 - **Cost:** record the run time and usage.
 
 **10. Review, then enable serving.** In the running backend container (`railway ssh`, if available), from `/app/backend`:
@@ -209,17 +268,17 @@ These chats count in production analytics, so keep them few. Run the expiry and 
 | Failure | Action |
 |---|---|
 | Build failed, or the database is still on 0004 | Leave or redeploy the previous version. No database change is needed |
-| **The database is on 0006 and the old backend is needed** | Use the procedure below **before** starting or restarting the old image |
+| **The database is on 0007 and the old backend is needed** | Use the procedure below **before** starting or restarting the old image |
 | Bad published knowledge | `python -m app.cli sync-rollback`, or set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false` |
 | Sync problem | Remove the cron schedule, set `OFFICIAL_SOURCE_LOOKUP_ENABLED=false` on `knowledge-sync`, and stop any active run. Serving continues from the last publication |
 | Frontend problem | Promote the previous Vercel deployment. The backend can stay on the new version |
 | Database damage | Stop writes and get owner approval. Restoring the Railway backup **loses later data**. It creates a new volume and leaves the old one unmounted |
 
-**Old backend after migration 0006 (keeps all data):**
+**Old backend after migration 0007 (keeps all data except YouTube API metadata):**
 1. Pause the cron schedule and make sure no sync is running, because `sync.sh` also runs migrations. Take a backup. Prefer turning off flags or fixing forward if the new backend is healthy.
-2. In the **new** release's environment (`/app/backend`, or the matching MacBook checkout connected privately to production), run `python -m alembic stamp 0004_supplemental_knowledge`. This changes only the version marker. Don't run `downgrade`, which drops tables. Don't restart the new image now: it would try to create tables that already exist, and fail.
+2. In the **new** release's environment (`/app/backend`, or the matching MacBook checkout connected privately to production), run `python -m app.cli youtube-retention --delete-all` **first**. The old release can't enforce the 30-day limit. Check that `api_derived_records` is 0 and delete any backup from step 1 in time (§3.1). Then run `python -m alembic stamp 0004_supplemental_knowledge`. This changes only the version marker. Don't run `downgrade`, which drops tables. Don't restart the new image now: it would try to create tables that already exist, and fail.
 3. Roll back straight away to the recorded Railway deployment. This restores its image **and custom variables**. Retention of removed images depends on the plan: 72 hours on Hobby, 120 hours on Pro. If the image is gone, rebuild the recorded production commit with its matching private corpus. Don't assume that commit is the old `main`. Check health, then variables.
-4. Before any new release, pause the old service's restarts and deploys. From the new release's code, run `python -m alembic stamp 0006_social_media_sources`, then deploy the new version straight away. The old image can't restart after this stamp. If a newer release adds migrations, still stamp 0006 first, so that its start-up applies only the later ones.
+4. Before any new release, pause the old service's restarts and deploys. From the new release's code, run `python -m alembic stamp 0007_youtube_retention`, then deploy the new version straight away. The old image can't restart after this stamp. If a newer release adds migrations, still stamp 0007 first, so that its start-up applies only the later ones.
 
 **Keep access to a working environment for the new release's code** in case its container won't start. Without one, the stamp can't be run.
 

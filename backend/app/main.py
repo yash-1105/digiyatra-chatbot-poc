@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -38,6 +39,31 @@ def _error(status: int, code: str, message: str, headers: dict | None = None) ->
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}}, headers=headers)
 
 
+def enforce_retention(app: FastAPI) -> None:
+    """Delete overdue YouTube API data and drop it from the local index. Database and disk only: it
+    needs neither YouTube, the weekly job nor chat traffic. Failures are retried on the next pass."""
+    from app.sync import retention
+
+    if app.state.db.is_migrated():
+        try:
+            retention.purge(app.state.db)
+        except Exception as exc:  # noqa: BLE001 - the request-time check keeps hiding lapsed data
+            log.error("YouTube retention clean-up failed error=%s (will retry)", type(exc).__name__)
+    if app.state.published_knowledge is not None:  # also picks up deletions made by the sync job
+        app.state.published_knowledge.refresh()
+
+
+async def _retention_loop(app: FastAPI) -> None:
+    from app.sync.retention import SWEEP_INTERVAL_S
+
+    while True:
+        try:
+            await asyncio.to_thread(enforce_retention, app)
+        except Exception as exc:  # noqa: BLE001 - the loop must survive any single failure
+            log.error("YouTube retention pass failed error=%s (will retry)", type(exc).__name__)
+        await asyncio.sleep(SWEEP_INTERVAL_S)
+
+
 def _conflict_guidance(settings: Settings) -> dict[str, str]:
     """Conflict guidance ships with the deployment corpus; the manifest is a local-development fallback."""
     for path, key in ((settings.knowledge_corpus_dir / "corpus.json", "conflicts"),
@@ -65,7 +91,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from app.sync.publish import remove_leftover_indexes
+
+        remove_leftover_indexes(settings)
+        sweeper = asyncio.create_task(_retention_loop(app))
         yield
+        sweeper.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper
         for client in app.state.providers.values():
             await client.aclose()
         app.state.db.engine.dispose()

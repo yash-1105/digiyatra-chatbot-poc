@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,8 @@ _STR_FIELDS = [
     "effective_from", "expires_on", "language",
     # Task 2 provenance: website|government|faq|social_post|video|transcript|account_profile, platform, seconds.
     "source_kind", "platform", "start_s",
+    # YouTube API-derived chunks only: hidden from this UTC time on (checked on every request).
+    "retain_until",
 ]
 
 
@@ -116,7 +118,9 @@ class KnowledgeIndex:
             embedder.save(self.index_dir / LEXICAL_FILE)
         rows = self._rows(chunks, embedder)
         table = pa.Table.from_pylist(rows, schema=_schema(embedder.dim))
-        self._db.create_table(self.table_name, data=table, mode="overwrite")
+        tbl = self._db.create_table(self.table_name, data=table, mode="overwrite")
+        # LanceDB keeps overwritten versions on disk; deleted knowledge must not survive in them.
+        tbl.optimize(cleanup_older_than=timedelta(0), delete_unverified=True)
         self._write_meta(embedder, extra_meta)
         log.info("Index built: %d chunks with %s", len(rows), embedder.describe()["name"])
         return len(rows)

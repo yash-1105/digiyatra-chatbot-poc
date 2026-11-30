@@ -81,7 +81,8 @@ def _publication(settings):
 
 
 def cmd_index(settings) -> None:
-    from app.sync.publish import INDEX_SCHEMA, record_chunk
+    from app.sync.publish import INDEX_SCHEMA, record_chunk, serving_version
+    from app.sync.retention import is_api_derived
 
     chunks, corpus = _load_chunks(settings)
     pub, records = _publication(settings)
@@ -94,6 +95,8 @@ def cmd_index(settings) -> None:
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
         "official_records": len(records), "base_chunk_count": len(chunks),
+        "serving_version": serving_version(pub, records),
+        "api_derived_records": sum(map(is_api_derived, records)),
     })
     meta = index.meta()
     print(f"Indexed {n} chunks ({len(chunks)} approved corpus + {len(records)} verified official records) "
@@ -136,7 +139,7 @@ def create_admin(
 
 def cmd_ensure_index(settings) -> int:
     """Idempotent start-up step: keep a valid index, rebuild when missing/stale. Never reads raw files."""
-    from app.sync.publish import INDEX_SCHEMA
+    from app.sync.publish import INDEX_SCHEMA, serving_version
 
     _, corpus = _load_chunks(settings)
     pub, records = _publication(settings)
@@ -152,8 +155,8 @@ def cmd_ensure_index(settings) -> int:
             reason = "embedding provider setting changed"
         elif meta.get("index_schema") != INDEX_SCHEMA:
             reason = "index schema changed"
-        elif meta.get("publication_digest") != (pub.digest if pub else None):
-            reason = "official knowledge publication changed"
+        elif meta.get("serving_version") != serving_version(pub, records):
+            reason = "official knowledge publication or retention deadline changed"
         elif meta.get("chunk_count") != corpus["chunk_count"] + len(records):
             reason = "chunk count mismatch"
     if reason is None:
@@ -177,6 +180,13 @@ def cmd_sync(settings, args) -> int:
         if not db.is_migrated():
             print("Database is not initialised. Run `python -m app.cli db-upgrade` first.")
             return 3
+        from app.sync import retention
+
+        # Runs for every sync command, even when network synchronisation is disabled.
+        removed = retention.purge(db, everything=args.cmd == "youtube-retention" and args.delete_all)
+        if args.cmd == "youtube-retention":
+            print(json.dumps({"deleted": removed, **retention.report(db)}, indent=2))
+            return 0
         if args.cmd == "sync-run":
             if not settings.official_source_lookup_enabled:
                 print("OFFICIAL_SOURCE_LOOKUP_ENABLED=true is required for network synchronisation.")
@@ -204,7 +214,7 @@ def cmd_sync(settings, args) -> int:
             status = J.status_report(db, settings)
             report = {
                 "knowledge": {k: status[k] for k in ("knowledge_counts", "verified_total", "verified_but_expired",
-                                                     "pending_review_total", "active_publication",
+                                                     "pending_review_total", "active_publication", "youtube_retention",
                                                      "last_successful_sync", "next_scheduled_refresh",
                                                      "sources_due", "sources_failed", "schedule")},
                 "last_runs": status["recent_runs"][:3],
@@ -241,7 +251,7 @@ def cmd_sync(settings, args) -> int:
             data = path.read_bytes()
             job = J.SyncJob(settings, db)
             if args.cmd == "sync-import-transcript":
-                result = job.locked(lambda j: media.import_transcript(j, args.video_id, data, args.kind, args.language))
+                result = job.locked(lambda j: media.import_transcript(j, args.video_id, data, args.kind, args.language, args.title))
             elif args.cmd == "sync-import-social":
                 result = job.locked(lambda j: media.import_social(j, args.platform, data, args.handle))
             else:
@@ -339,6 +349,8 @@ def main(argv: list[str] | None = None) -> None:
     rb.add_argument("--to", type=int, help="Publication id (default: the previous one)")
     ops = sub.add_parser("ops-report")
     ops.add_argument("--days", type=int, default=7)
+    yt = sub.add_parser("youtube-retention", help="Delete overdue YouTube API data and report its deadlines")
+    yt.add_argument("--delete-all", action="store_true", help="Delete ALL YouTube API-derived metadata now")
     for name in ("sync-status", "sync-pending", "sync-publish"):
         sub.add_parser(name)
     for name in ("sync-enable", "sync-disable"):
@@ -353,6 +365,7 @@ def main(argv: list[str] | None = None) -> None:
     it.add_argument("--file", required=True, help="Organisation-supplied WebVTT/SRT caption file")
     it.add_argument("--kind", required=True, choices=("human", "auto"), help="Creator-provided or automatic captions")
     it.add_argument("--language", choices=("en", "hi"))
+    it.add_argument("--title", help="Title supplied by the organisation (never copied from the YouTube API)")
     iso = sub.add_parser("sync-import-social")
     iso.add_argument("--platform", required=True, choices=("x", "linkedin", "instagram", "facebook"))
     iso.add_argument("--file", required=True, help="Organisation-provided JSON/CSV export (url, published, text)")
@@ -472,7 +485,7 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(f"FAQ maintenance failed ({type(exc).__name__})")
         finally:
             db.engine.dispose()
-    elif args.cmd.startswith("sync-") or args.cmd == "ops-report":
+    elif args.cmd.startswith("sync-") or args.cmd in ("ops-report", "youtube-retention"):
         sys.exit(cmd_sync(settings, args))
     elif args.cmd == "create-admin":
         if not sys.stdin.isatty():

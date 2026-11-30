@@ -262,6 +262,8 @@ class OfficialRecord(Base):
     account_name: Mapped[str | None] = mapped_column(String(120))
     start_s: Mapped[int | None] = mapped_column(Integer)
     media: Mapped[dict | None] = mapped_column(JSON)
+    # YouTube API-derived records only: when YouTube last returned exactly this content (sync/retention.py).
+    refreshed_at: Mapped[datetime | None] = mapped_column(DateTime)
     __table_args__ = (UniqueConstraint("source_id", "record_key", "content_hash"),
                       Index("ix_official_record_key", "source_id", "record_key"),
                       Index("ix_official_record_external", "platform", "external_id"))

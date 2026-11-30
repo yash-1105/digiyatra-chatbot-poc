@@ -33,6 +33,7 @@ from app.db.models import JobLease, KnowledgePublication, OfficialRecord, Offici
 from app.db.session import Database, utcnow
 from app.sync import extract as X
 from app.sync import policy as P
+from app.sync import retention
 from app.sync.fetcher import FetchError, SecureFetcher
 from app.sync.pdf import extract_pdf
 from app.sync.publish import build_index, publish
@@ -183,6 +184,7 @@ class SyncJob:
                 s.add(run)
                 s.flush()
                 self.run_id = run.id
+            retention.purge(self.db)
             if not publish_only:
                 fetcher = self._fetcher or SecureFetcher(self.s, deadline=self.deadline)
                 try:
@@ -473,12 +475,30 @@ class SyncJob:
                 seen_keys.add(c.record_key)
                 cspec = replace(spec, topic=c.extra.get("topic", spec.topic), risk=c.extra.get("risk", spec.risk),
                                 historical_after_days=c.extra.get("historical_after_days", spec.historical_after_days))
+                if c.record_type == "video":
+                    # YouTube returned exactly this content now. Other versions keep their own deadline.
+                    s.execute(update(OfficialRecord).where(OfficialRecord.source_id == src.source_id,
+                                                           OfficialRecord.record_key == c.record_key,
+                                                           OfficialRecord.content_hash == c.content_hash)
+                              .values(refreshed_at=now))
                 prev = latest.get(c.record_key)
                 if prev is not None and prev.content_hash == c.content_hash:
                     continue
-                dup = s.scalar(select(OfficialRecord.id).where(OfficialRecord.source_id == src.source_id,
-                                                               OfficialRecord.record_key == c.record_key,
-                                                               OfficialRecord.content_hash == c.content_hash))
+                dup = s.scalar(select(OfficialRecord).where(OfficialRecord.source_id == src.source_id,
+                                                            OfficialRecord.record_key == c.record_key,
+                                                            OfficialRecord.content_hash == c.content_hash))
+                if dup is not None and c.record_type == "video" and dup.status in ("withdrawn", "superseded"):
+                    # The video is public again, or its metadata changed back: the current content must be
+                    # reviewable, because the version served until now is no longer being refreshed.
+                    s.execute(update(OfficialRecord).where(OfficialRecord.source_id == src.source_id,
+                                                           OfficialRecord.record_key == c.record_key,
+                                                           OfficialRecord.status.in_(("pending_review", "conflict")))
+                              .values(status="superseded"))
+                    dup.status, dup.review_reason = "pending_review", "current again on YouTube; requires review"
+                    dup.version = (prev.version if prev else dup.version) + 1
+                    changed = True
+                    self.stats.pending_review += 1
+                    continue
                 if dup is not None:
                     continue  # identical content already stored (e.g. rejected earlier); never re-queue
                 same_text = s.scalar(select(OfficialRecord.id).where(
@@ -529,6 +549,7 @@ class SyncJob:
                     external_id=c.extra.get("external_id"), account_id=c.extra.get("account_id"),
                     account_name=c.extra.get("account_name"), start_s=c.extra.get("start_s"),
                     media={k: v for k, v in c.extra.items() if k not in _PROVENANCE} or None,
+                    refreshed_at=now if c.record_type == "video" else None,
                 ))
                 if prev is None:
                     self.stats.new_records += 1
@@ -709,6 +730,7 @@ def status_report(db: Database, settings) -> dict:
         "knowledge_counts": knowledge,
         "verified_total": sum(v.get("verified", 0) for v in knowledge.values()),
         "verified_but_expired": expired,
+        "youtube_retention": retention.report(db),
         "pending_review_total": sum(v.get("pending_review", 0) + v.get("conflict", 0) for v in knowledge.values()),
         "last_successful_sync": last_ok.isoformat(timespec="seconds") + "Z" if last_ok else None,
         "active_publication": {"id": pub.id, "records": pub.record_count, "created_at": pub.created_at.isoformat(timespec="seconds") + "Z",

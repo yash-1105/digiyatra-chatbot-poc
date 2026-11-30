@@ -18,10 +18,11 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, not_, select
 
 from app.db.models import OfficialRecord, OfficialSource
 from app.db.session import Database, utcnow
+from app.sync.retention import API_DERIVED
 
 FORMAT = "dy-official-knowledge-bundle/1"
 SOURCE_FIELDS = ("source_id", "parent_id", "canonical_url", "organization", "source_type", "language", "trust",
@@ -39,7 +40,8 @@ def _digest(payload: dict) -> str:
 
 def export_bundle(db: Database, path: Path, statuses=EXPORTABLE) -> dict:
     with db.session() as s:
-        recs = list(s.scalars(select(OfficialRecord).where(OfficialRecord.status.in_(statuses))
+        # YouTube API data never leaves the database (retention.py); each environment fetches its own.
+        recs = list(s.scalars(select(OfficialRecord).where(OfficialRecord.status.in_(statuses), not_(API_DERIVED))
                               .order_by(OfficialRecord.source_id, OfficialRecord.record_key, OfficialRecord.version)))
         ids = {r.source_id for r in recs}
         srcs = [x for x in s.scalars(select(OfficialSource).order_by(OfficialSource.source_id)) if x.source_id in ids
@@ -69,7 +71,8 @@ def import_bundle(db: Database, path: Path, *, dry_run: bool = False, as_pending
     from app.sync.sources import canonical_url
 
     summary = {"sources_added": 0, "sources_kept": 0, "records_added": 0, "records_skipped_identical": 0,
-               "records_as_pending_due_to_production_version": 0, "records_by_status": {}}
+               "records_as_pending_due_to_production_version": 0, "youtube_api_records_skipped": 0,
+               "records_by_status": {}}
     now = utcnow()
     with db.session() as s:
         for src in payload["sources"]:
@@ -87,6 +90,9 @@ def import_bundle(db: Database, path: Path, *, dry_run: bool = False, as_pending
         if not dry_run:
             s.flush()
         for rec in payload["records"]:
+            if rec.get("platform") == "youtube" and rec["record_type"] == "video":
+                summary["youtube_api_records_skipped"] += 1  # an older bundle: its data age can't be trusted
+                continue
             exists = s.scalar(select(OfficialRecord.id).where(
                 OfficialRecord.source_id == rec["source_id"], OfficialRecord.record_key == rec["record_key"],
                 OfficialRecord.content_hash == rec["content_hash"]))

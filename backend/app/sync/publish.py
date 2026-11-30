@@ -25,13 +25,15 @@ from app.db.models import KnowledgePublication, OfficialRecord
 from app.db.session import Database, utcnow
 from app.rag.embeddings import LexicalEmbedder
 from app.rag.multilingual import normalize_question
-from app.rag.store import KnowledgeIndex
+from app.rag.store import META_FILE, KnowledgeIndex
+from app.sync import retention
 
 log = logging.getLogger(__name__)
 
 OFFICIAL_PREFIX = "official:"
-INDEX_SCHEMA = "2026-11-25-official-v2-media"
+INDEX_SCHEMA = "2026-11-30-official-v3-retention"
 SERVABLE = "verified"
+PRUNE_GRACE_S = 60
 TIME_SENSITIVE_TOPICS = {"international_trial", "airport_coverage", "announcements", "policy"}
 
 
@@ -64,7 +66,8 @@ def record_chunk(r: OfficialRecord, order: int) -> dict:
         "embed_text": embed,
         "approval_status": "approved",          # verified official evidence (category B), not manifest-approved
         "category": r.topic,
-        "as_of": r.published_on or r.updated_on or r.extracted_at.date().isoformat(),
+        # Never present our fetch date as a YouTube publication date.
+        "as_of": r.published_on or r.updated_on or (None if kind == "video" else r.extracted_at.date().isoformat()),
         "verification_status": "verified",
         "content_hash": r.content_hash,
         "time_sensitive": r.topic in TIME_SENSITIVE_TOPICS or bool(r.expires_on) or kind == "social_post",
@@ -79,6 +82,7 @@ def record_chunk(r: OfficialRecord, order: int) -> dict:
         "source_kind": kind,
         "platform": r.platform,
         "start_s": str(r.start_s) if r.start_s is not None else None,
+        "retain_until": until.isoformat(timespec="seconds") if (until := retention.serve_until(r)) else None,
     }
 
 
@@ -88,8 +92,9 @@ def digest_of(rows: list[OfficialRecord]) -> str:
 
 def servable_records(db: Database) -> list[OfficialRecord]:
     with db.session() as s:
-        return list(s.scalars(select(OfficialRecord).where(OfficialRecord.status == SERVABLE)
-                              .order_by(OfficialRecord.source_id, OfficialRecord.id)))
+        rows = s.scalars(select(OfficialRecord).where(OfficialRecord.status == SERVABLE)
+                         .order_by(OfficialRecord.source_id, OfficialRecord.id))
+        return [r for r in rows if retention.servable(r)]
 
 
 def active_publication(db: Database) -> KnowledgePublication | None:
@@ -105,7 +110,16 @@ def publication_records(db: Database, pub: KnowledgePublication | None) -> list[
                               .order_by(OfficialRecord.source_id, OfficialRecord.id)))
     if digest_of(rows) != pub.digest:
         raise ValueError("Publication digest mismatch (records changed after publication)")
-    return rows
+    return [r for r in rows if retention.servable(r)]
+
+
+def serving_version(pub: KnowledgePublication | None, records: list[OfficialRecord]) -> str | None:
+    """Identity of a served index: the publication plus its retention deadlines, so that a refresh, a
+    lapse or a deletion rebuilds the index even when the published set itself is unchanged."""
+    stamps = [[r.id, until.isoformat()] for r in records if (until := retention.serve_until(r))]
+    if pub is None or not stamps:
+        return pub.digest if pub else None
+    return hashlib.sha256(json.dumps([pub.digest, stamps]).encode()).hexdigest()
 
 
 def build_index(settings, index_dir: Path, base_chunks: list[dict], corpus: dict,
@@ -118,6 +132,8 @@ def build_index(settings, index_dir: Path, base_chunks: list[dict], corpus: dict
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
         "official_records": len(records), "base_chunk_count": len(base_chunks),
+        "serving_version": serving_version(pub, records),
+        "api_derived_records": sum(map(retention.is_api_derived, records)),
     })
     meta = index.meta()
     if meta["chunk_count"] != len(chunks):
@@ -137,6 +153,9 @@ def publish(db: Database, run_id: int | None, validate) -> tuple[KnowledgePublic
     with db.session() as s:
         if s.get_bind().dialect.name == "postgresql":
             s.execute(text("LOCK TABLE knowledge_publication IN EXCLUSIVE MODE"))
+        present = list(s.scalars(select(OfficialRecord).where(OfficialRecord.id.in_([r.id for r in records]))))
+        if digest_of(present) != digest:  # e.g. a retention deletion while the index was being validated
+            raise RuntimeError("Records changed during publication; run it again")
         s.execute(update(KnowledgePublication).where(KnowledgePublication.status == "active")
                   .values(status="superseded"))
         s.flush()
@@ -148,7 +167,9 @@ def publish(db: Database, run_id: int | None, validate) -> tuple[KnowledgePublic
 
 def rollback(db: Database, to_id: int | None = None) -> KnowledgePublication:
     """Re-activate an earlier publication (default: the one before the active one). Its records must
-    still match its digest. The API picks it up through the normal version check (no redeploy)."""
+    still match its digest. The API picks it up through the normal version check (no redeploy).
+    Overdue YouTube API data is deleted first, so a rollback can never bring it back."""
+    retention.purge(db)
     with db.session() as s:
         if s.get_bind().dialect.name == "postgresql":
             s.execute(text("LOCK TABLE knowledge_publication IN EXCLUSIVE MODE"))
@@ -179,7 +200,8 @@ class PublishedKnowledge:
 
     def __init__(self, settings, db: Database, swap, current: dict | None):
         self.s, self.db, self.swap = settings, db, swap
-        self.version = (current or {}).get("publication_digest")
+        self.version = (current or {}).get("serving_version") or (current or {}).get("publication_digest")
+        self._refresh_lock = threading.Lock()
         self._checked = time.monotonic()
         self._lock = threading.Lock()
         self._worker: threading.Thread | None = None
@@ -197,15 +219,19 @@ class PublishedKnowledge:
             self._worker.start()
 
     def refresh(self) -> bool:
+        with self._refresh_lock:  # chat-triggered and hourly refreshes never build at the same time
+            return self._refresh()
+
+    def _refresh(self) -> bool:
         from app.rag.factory import build_retriever
         from ingestion.corpus import load_corpus
 
         try:
             pub = active_publication(self.db)
-            digest = pub.digest if pub else None
+            records = publication_records(self.db, pub)
+            digest = serving_version(pub, records)
             if digest == self.version:
                 return False
-            records = publication_records(self.db, pub)
             chunks, corpus = load_corpus(self.s.knowledge_corpus_dir)
             parent = self.s.index_dir.parent
             target = parent / f"{self.s.index_dir.name}-pub{pub.id if pub else 0}-{(digest or 'base')[:8]}-{os.getpid()}"
@@ -216,7 +242,7 @@ class PublishedKnowledge:
             self.swap(retriever, index.meta())
             self.version = digest
             self.last_error = None
-            self._prune(parent, keep={target.name, self.s.index_dir.name})
+            self._prune(parent, target)
             log.info("Knowledge publication %s active: %d official records", pub.id if pub else None, len(records))
             return True
         except Exception as exc:  # noqa: BLE001 - keep serving the last complete index
@@ -224,9 +250,27 @@ class PublishedKnowledge:
             log.warning("knowledge refresh failed error=%s (serving previous index)", type(exc).__name__)
             return False
 
-    def _prune(self, parent: Path, keep: set[str]) -> None:
-        prefix = f"{self.s.index_dir.name}-pub"
-        olds = sorted((p for p in parent.glob(f"{prefix}*-{os.getpid()}") if p.name not in keep),
-                      key=lambda p: p.stat().st_mtime)
-        for p in olds[:-1]:  # keep one previous version for in-flight requests
-            shutil.rmtree(p, ignore_errors=True)
+    def _prune(self, parent: Path, current: Path) -> None:
+        """Remove every older index copy of this process after a short grace period for in-flight
+        requests. The start-up index goes too if it holds YouTube API data (``ensure-index`` rebuilds it
+        at the next start)."""
+        olds = [p for p in parent.glob(f"{self.s.index_dir.name}-pub*-{os.getpid()}") if p != current]
+        base_meta = self.s.index_dir / META_FILE
+        if base_meta.exists() and json.loads(base_meta.read_text()).get("api_derived_records"):
+            olds.append(self.s.index_dir)
+
+        def remove() -> None:
+            for p in olds:
+                shutil.rmtree(p, ignore_errors=True)
+
+        timer = threading.Timer(PRUNE_GRACE_S, remove)
+        timer.daemon = True
+        timer.start()
+
+
+def remove_leftover_indexes(settings) -> None:
+    """At API start, before anything is served: drop index copies left behind by an earlier process."""
+    parent = settings.index_dir.parent
+    for pattern in (f"{settings.index_dir.name}-pub*", "pubcheck-*"):
+        for path in parent.glob(pattern):
+            shutil.rmtree(path, ignore_errors=True)

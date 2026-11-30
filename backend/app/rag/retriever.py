@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from app.db.session import utcnow
 from app.rag.embeddings import Embedder, features, tokenize
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
 from app.rag.store import KnowledgeIndex
@@ -181,6 +182,11 @@ def _jaccard(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
+def _lapsed(c: dict) -> bool:
+    """Past the YouTube retention serving deadline (local clock only; see app/sync/retention.py)."""
+    return bool(c.get("retain_until")) and utcnow().isoformat(timespec="seconds") >= c["retain_until"]
+
+
 class Retriever:
     def __init__(
         self,
@@ -219,7 +225,8 @@ class Retriever:
 
     def lookup(self, chunk_id: str) -> dict | None:
         """Citation lookup: only approved, indexed chunks resolve."""
-        return self._by_id.get(chunk_id)
+        c = self._by_id.get(chunk_id)
+        return None if c is None or _lapsed(c) else c
 
     @staticmethod
     def _hit(c: dict, score: float, vs=0.0, kw=0.0, coverage=0.0) -> RetrievedChunk:
@@ -257,7 +264,7 @@ class Retriever:
         today = datetime.now(INDIA).date().isoformat()
         scored = []
         for c in self._chunks:
-            if c.get("record_type") != "video" or (c.get("expires_on") and today > c["expires_on"]):
+            if c.get("record_type") != "video" or _lapsed(c) or (c.get("expires_on") and today > c["expires_on"]):
                 continue
             t = video_concepts(normalize_query(c["doc_title"]))
             if not specific <= t or not q & t:  # every specific concept must be in the verified title
@@ -270,7 +277,7 @@ class Retriever:
                          section: str | None = None) -> RetrievedChunk | None:
         """Look up one focused passage in the same in-memory approved index used by search."""
         for row in self._chunks:
-            if row["source_file"] == source_file and (
+            if row["source_file"] == source_file and not _lapsed(row) and (
                 (question and row.get("question") == question) or (section and row["section"].endswith(section))
             ):
                 return self._hit(row, 1.0)
@@ -310,6 +317,8 @@ class Retriever:
             c = self._chunks[i]
             if c.get("record_type") == "video":
                 continue  # metadata-only: recommended separately, never answer evidence
+            if _lapsed(c):
+                continue
             # Applicability is checked locally on every request: an expired trial or a not-yet-
             # effective notice is never served, even before the next synchronisation runs.
             if (c.get("expires_on") and today > c["expires_on"]) or (c.get("effective_from") and today < c["effective_from"]):

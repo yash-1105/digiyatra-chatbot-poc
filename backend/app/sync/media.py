@@ -169,10 +169,10 @@ def verify_videos(job, fetcher, row, ids: dict[str, str]) -> tuple[list[P.Candid
         if not title:
             continue
         prior = existing.get(vid)
-        cands.append(_video_candidate(row, vid, title, published=prior.published_on if prior else None, media={
-            "discovered_via": via, "transcript_status": "metadata_only",
+        # Only what oEmbed returned now: Data API fields from an earlier run were not refreshed by this call.
+        cands.append(_video_candidate(row, vid, title, media={
+            "discovered_via": (prior.media or {}).get("discovered_via", via) if prior else via, "transcript_status": "metadata_only",
             "transcript_reason": "caption download needs channel-owner authorisation; no authorised transcript supplied",
-            **({k: v for k, v in (prior.media or {}).items() if k in ("duration_s", "playlists", "languages")} if prior else {}),
         }))
     return cands, keep
 
@@ -236,7 +236,7 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
         new = [v for v in found if v not in existing]
         backlog = len(new) > job.s.sync_youtube_max_videos
         ids = [*existing, *new[: job.s.sync_youtube_max_videos]]
-        cands, newest, caption_checks = [], row.cursor or "", 0
+        cands, newest = [], ""
         for i in range(0, len(ids), 50):
             batch = _api(fetcher, "videos", {"part": "snippet,contentDetails,status", "id": ",".join(ids[i:i + 50])},
                          key, quota, 1).get("items", [])
@@ -254,31 +254,10 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
                          "transcript_reason": "caption download needs channel-owner authorisation"}
                 if prior and (prior.media or {}).get("discovered_via"):
                     media["discovered_via"] = prior.media["discovered_via"]  # stable provenance: no false new version
-                if cd.get("caption") == "true" and caption_checks < job.s.sync_youtube_caption_checks and (
-                        prior is None or (prior.media or {}).get("captions_flag") is not True):
-                    caption_checks += 1
-                    tracks = []
-                    try:
-                        tracks = _api(fetcher, "captions", {"part": "snippet", "videoId": vid}, key, quota, 50).get("items", [])
-                    except FetchError as exc:
-                        # Optional detail: captions.list is documented as OAuth-only. `captions_flag`
-                        # (videos.list) already records availability, so a refusal never stops the sync.
-                        if exc.status not in (401, 403, 404):
-                            raise
-                        _count(job, "youtube_caption_tracks_unavailable")
-                        if exc.status != 404:
-                            caption_checks = job.s.sync_youtube_caption_checks  # no more 50-unit attempts this run
-                    if tracks:  # absent when empty, so the next run produces the same content hash
-                        media["caption_tracks"] = sorted({f"{t['snippet'].get('language')}:{'auto' if t['snippet'].get('trackKind') == 'asr' else 'human'}"
-                                                          for t in tracks})
-                        media["transcript_status"] = "available_owner_authorisation_required"
-                elif prior and (prior.media or {}).get("caption_tracks"):
-                    media["caption_tracks"] = prior.media["caption_tracks"]
-                    media["transcript_status"] = "available_owner_authorisation_required"
                 cands.append(_video_candidate(row, vid, sn.get("title", "")[:300],
                                               description=S.relevant_description(sn.get("description", "")),
                                               published=pub, media=media))
-        _store_videos(job, row, spec, cands, set(), cursor=row.cursor if backlog else newest or row.cursor,
+        _store_videos(job, row, spec, cands, set(), cursor=None if backlog else newest or None,
                       quota_note=f"YouTube Data API units used last run: {quota[0]} (free daily quota "
                                  f"{job.s.sync_youtube_daily_quota})")
     except (KeyError, IndexError, ValueError) as exc:
@@ -287,17 +266,17 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
 
 def _store_videos(job, row, spec, cands, keep, quota_note: str, cursor: str | None = None) -> None:
     job.stats.videos_seen += len(cands)
-    digest = hashlib.sha256(json.dumps(sorted(c.content_hash for c in cands)).encode()).hexdigest()
-    if not cands and not keep:
+    if not cands:  # nothing was confirmed: a failed attempt, even when existing records are kept for now
         raise FetchError("no_official_videos_verified", 200)
-    if digest == row.content_hash and not keep:
-        job._unchanged(row, 200, None, None)
-    else:
-        job._persist(row, spec, cands, digest, None, None, keep_keys=keep)
+    digest = hashlib.sha256(json.dumps(sorted(c.content_hash for c in cands)).encode()).hexdigest()
+    # Always persisted, also when unchanged: this is what records each video's successful refresh.
+    job._persist(row, spec, cands, digest, None, None, keep_keys=keep)
     with job.db.session() as s:
         r = s.get(OfficialSource, row.source_id)
         r.platform, r.account_id, r.quota_note = "youtube", S.YOUTUBE_CHANNEL_ID, quota_note[:160]
-        r.cursor = cursor or r.cursor
+        r.cursor = cursor
+        if keep:  # some videos could not be checked: not a complete success, so retry at the next run
+            r.last_success_at, r.next_due_at, r.verification_status = row.last_success_at, utcnow(), "partial_refresh"
         r.ownership_evidence = {"status": "verified", "evidence": list(S.ACCOUNTS["youtube:digiyatrafoundation"].evidence)}
 
 
@@ -320,8 +299,10 @@ def import_videos(job, fetcher, urls: list[str]) -> dict:
 
 
 # --------------------------------------------------------------------------- transcripts
-def import_transcript(job, video_id: str, data: bytes, kind: str, language: str | None = None) -> dict:
-    """Organisation-supplied caption file (.vtt/.srt) for a verified official video.
+def import_transcript(job, video_id: str, data: bytes, kind: str, language: str | None = None,
+                      title: str | None = None) -> dict:
+    """Organisation-supplied caption file (.vtt/.srt) for a verified official video. Independent of
+    YouTube API data: no API title or date is copied; ``title`` must come from the organisation.
     Reprocessed only when the file changes; every passage requires review."""
     from app.sync.job import spec_for
 
@@ -356,8 +337,7 @@ def import_transcript(job, video_id: str, data: bytes, kind: str, language: str 
     flags = [f"operator-supplied {kind} captions"]
     if kind == "auto":
         flags.append("automatic captions: verify airport names, technical terms and numbers against written documentation")
-    if video.published_on and video.published_on < (now.date() - timedelta(days=730)).isoformat():
-        flags.append("video older than two years: app demonstration may be outdated")
+    flags.append("confirm the demonstration still matches the current app")
     cands = []
     for g in segments:
         text, _ = P.strip_statistics(g.text)
@@ -365,8 +345,8 @@ def import_transcript(job, video_id: str, data: bytes, kind: str, language: str 
             continue
         topic, risk, claim = S.classify(text)
         cands.append(P.Candidate(
-            P.key_for(sid, "transcript", str(g.start)), "transcript", video.title, f"{g.start // 60}:{g.start % 60:02d}",
-            None, text, f"t={g.start}", lang, video.published_on, None, None, None, list(flags),
+            P.key_for(sid, "transcript", str(g.start)), "transcript", title or "Official Digi Yatra video transcript",
+            f"{g.start // 60}:{g.start % 60:02d}", None, text, f"t={g.start}", lang, None, None, None, None, list(flags),
             url=S.watch_url(video_id, g.start),
             extra={"source_kind": "transcript", "platform": "youtube", "external_id": video_id,
                    "account_id": S.YOUTUBE_CHANNEL_ID, "account_name": "Digi Yatra Foundation", "start_s": g.start,
@@ -375,8 +355,9 @@ def import_transcript(job, video_id: str, data: bytes, kind: str, language: str 
     job._persist(row, spec_for(row), cands, digest, None, None, operator_capture=True, replace_missing=True)
     with job.db.session() as s:  # mark the video as having an authorised transcript
         v = s.get(OfficialRecord, video.id)
-        v.media = {**(v.media or {}), "transcript_status": f"authorised_{kind}_transcript_imported",
-                   "transcript_languages": sorted({*(v.media or {}).get("transcript_languages", []), lang})}
+        if v is not None:  # its API metadata may have reached its retention deadline meanwhile
+            v.media = {**(v.media or {}), "transcript_status": f"authorised_{kind}_transcript_imported",
+                       "transcript_languages": sorted({*(v.media or {}).get("transcript_languages", []), lang})}
     return {"source_id": sid, "unchanged": False, "passages": len(cands)}
 
 

@@ -84,7 +84,6 @@ class Settings(BaseSettings):
     sync_max_social_posts: int = Field(default=60, ge=1, le=1000)
     sync_youtube_max_videos: int = Field(default=60, ge=1, le=500)
     sync_youtube_max_pages: int = Field(default=4, ge=1, le=20)
-    sync_youtube_caption_checks: int = Field(default=10, ge=0, le=100)
     sync_youtube_daily_quota: int = Field(default=10_000, ge=100)
     sync_user_agent: str = Field(default="DigiYatraPOC-KnowledgeSync/1.0 (unofficial POC; scheduled weekly)",
                                  max_length=160)

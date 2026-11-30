@@ -15,10 +15,11 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import not_, select
 
 from app.db.models import KnowledgeRevision, OfficialRecord, OfficialSource
 from app.db.session import Database
+from app.sync.retention import API_DERIVED, is_api_derived
 
 PASSENGER = re.compile(
     r"passenger|register|registration|enrol|aadhaar|digilocker|boarding pass|consent|face|facial|selfie|e-?gate|"
@@ -79,7 +80,7 @@ def _references(db: Database, corpus_dir: Path) -> list[tuple[str, str, dict[str
             f = facts(rev.metadata_json.get("claim", ""))
             if f:
                 refs.append((f"reviewed supplement `{rev.source_id}`", rev.metadata_json.get("published") or "undated", f))
-        for rec in s.scalars(select(OfficialRecord).where(OfficialRecord.status == "verified")):
+        for rec in s.scalars(select(OfficialRecord).where(OfficialRecord.status == "verified", not_(API_DERIVED))):
             f = facts(rec.body)
             if f:
                 refs.append((f"verified official `{rec.source_id}`", rec.published_on or "undated", f))
@@ -122,13 +123,16 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
         else:
             parts = [rows]
         for part in parts:
-            text = "\n".join(filter(None, [*(r.question or "" for r in part), *(r.body for r in part)]))
+            # Review files outlive database clean-up, so they hold record IDs only for YouTube API data.
+            api = is_api_derived(part[0])
+            text = "" if api else "\n".join(filter(None, [*(r.question or "" for r in part), *(r.body for r in part)]))
             label, p, t = relevance(text)
             pages = [n for r in part if (n := _page(r))]
             groups.append({
-                "source_id": sid, "url": part[0].url, "organization": part[0].organization,
-                "title": part[0].title, "topic": part[0].topic, "risk": part[0].risk, "language": part[0].language,
-                "authority": part[0].authority, "published_on": part[0].published_on,
+                "source_id": sid, "url": src.canonical_url if api and src else part[0].url, "organization": part[0].organization,
+                "title": "YouTube videos (read the metadata with sync-pending)" if api else part[0].title,
+                "topic": part[0].topic, "risk": part[0].risk, "language": part[0].language,
+                "authority": part[0].authority, "published_on": None if api else part[0].published_on,
                 "effective_from": part[0].effective_from, "expires_on": part[0].expires_on,
                 "pages": f"{min(pages)}–{max(pages)}" if pages else None,
                 "record_ids": [r.id for r in part],
@@ -139,7 +143,7 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
                 "claims": claims(text),
                 "conflicts": _conflicts(facts(text), refs),
                 "chars": len(text),
-                "low_relevance_ids": [r.id for r in part if relevance(r.body)[0] == "low"] if len(part) > 1 else [],
+                "low_relevance_ids": [r.id for r in part if relevance(r.body)[0] == "low"] if len(part) > 1 and not api else [],
             })
     for i, g in enumerate(sorted(groups, key=lambda g: (g["source_id"], g["record_ids"][0])), 1):
         g["group_id"] = f"G{i:03d}"

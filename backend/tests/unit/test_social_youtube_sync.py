@@ -230,10 +230,6 @@ def youtube_api(videos, caption_tracks=None, other_channel=()):
                                      "defaultAudioLanguage": "hi"},
                 "contentDetails": {"duration": "PT3M5S", "caption": "true" if v in caption_tracks else "false"},
                 "status": {"privacyStatus": "public"}} for v in ids if v in videos]})
-        if name == "captions":
-            v = q["videoId"][0]
-            return httpx.Response(200, json={"items": [{"snippet": {"language": lang, "trackKind": kind}}
-                                                       for lang, kind in caption_tracks.get(v, [])]})
         return httpx.Response(404)
     return handler
 
@@ -258,8 +254,8 @@ def test_youtube_api_mode_metadata_captions_quota_and_secret_hygiene(tmp_path):
     assert set(rows) == {"VVVVVVVVVV1", "VVVVVVVVVV2"}  # other channel's video rejected
     r1 = rows["VVVVVVVVVV1"]
     assert r1.media["duration_s"] == 185 and r1.media["languages"] == ["hi"] and r1.published_on == "2026-10-01"
-    assert r1.media["caption_tracks"] == ["en:human", "hi:auto"]
-    assert r1.media["transcript_status"] == "available_owner_authorisation_required"  # listed, not downloaded
+    assert r1.media["captions_flag"] is True and "caption_tracks" not in r1.media
+    assert r1.media["transcript_status"] == "metadata_only"  # availability only, nothing listed or downloaded
     assert "Follow us" not in r1.body and "#DigiYatra" not in r1.body
     assert rows["VVVVVVVVVV1"].media["playlists"] == ["App tutorials"]  # official playlist membership
     src = J.SyncJob(settings, db)._row("yt-channel-digiyatrafoundation")
@@ -268,7 +264,7 @@ def test_youtube_api_mode_metadata_captions_quota_and_secret_hygiene(tmp_path):
         dump = json.dumps([[str(v) for v in r.__dict__.values()] for r in s.scalars(select(OfficialRecord))] +
                           [[str(v) for v in r.__dict__.values()] for r in s.scalars(select(OfficialSource))])
     assert KEY not in dump
-    assert not any("timedtext" in c or "/feeds/" in c or "captions/" in c for c in router.calls)  # no caption download
+    assert not any("timedtext" in c or "/feeds/" in c or "/captions" in c for c in router.calls)  # no caption listing (OAuth-only) or download
     db.engine.dispose()
 
 
@@ -287,31 +283,6 @@ def _yt_run(settings, db, handler):
         code = J.SyncJob(settings, db, fetcher=f, index_validator=validator_ok).run(
             trigger="manual", force=["yt-channel-digiyatrafoundation"])
     return code, router
-
-
-@pytest.mark.parametrize("status", [401, 403, 404])
-def test_caption_listing_denied_never_aborts_video_discovery(tmp_path, status):
-    """captions.list is documented as OAuth-only: an API key may be refused."""
-    settings, db = _yt_env(tmp_path)
-    vids = {f"VVVVVVVVVV{i}": (f"2026-10-0{i}", f"Digi Yatra guide {i}") for i in range(1, 4)}
-    api = youtube_api(vids, {v: [("en", "standard")] for v in vids})
-    calls = []
-
-    def handler(request):
-        if request.url.path.endswith("/captions"):
-            calls.append(1)
-            return httpx.Response(status)
-        return api(request)
-
-    code, _ = _yt_run(settings, db, handler)
-    rows = records(db, record_type="video")
-    assert code == 0 and {r.external_id for r in rows} == set(vids)
-    assert all(r.media["captions_flag"] is True and r.media["transcript_status"] == "metadata_only" for r in rows)
-    assert len(calls) == (3 if status == 404 else 1)  # refused: stop after one 50-unit attempt
-    _yt_run(settings, db, handler)
-    assert len(calls) == (3 if status == 404 else 1)  # not retried every run
-    assert len(records(db, record_type="video")) == 3  # unchanged content creates no new versions
-    db.engine.dispose()
 
 
 def test_private_playlist_does_not_abort_video_discovery(tmp_path):
@@ -455,7 +426,7 @@ def test_source_failures_keep_knowledge_and_terminate_cleanly(env):
     with router.fetcher(settings) as f:
         code = J.SyncJob(settings, db, fetcher=f, index_validator=validator_ok).run(trigger="schedule",
                                                                                     force=["yt-channel-digiyatrafoundation"])
-    assert code == 0  # transient errors keep the last verified video (no failure, no deletion)
+    assert code == 1  # nothing was refreshed, so the run is not a success; the last verified video is kept
     assert records(db, external_id="AAAAAAAAAAA")[0].status == "verified"
     from app.db.models import JobLease
     with db.session() as s:
