@@ -40,6 +40,9 @@ from app.sync.sources import CHILD_LINKS, SOURCES, SourceSpec, accept_child, chi
 
 log = logging.getLogger(__name__)
 INDIA = ZoneInfo("Asia/Kolkata")
+# A source is next due one interval after it FINISHED, i.e. minutes after the next cron start, and cron
+# start times vary by a few minutes. Without this grace every second weekly run would skip its sources.
+DUE_GRACE = timedelta(hours=12)
 LEASE = "official-knowledge-sync"
 ACTIVE = ("verified", "pending_review", "conflict", "historical")
 # Knowledge-gap topic -> registered sources refreshed early (never new or arbitrary URLs).
@@ -239,7 +242,7 @@ class SyncJob:
         now = utcnow()
         with self.db.session() as s:
             q = select(OfficialSource.source_id).where(OfficialSource.enabled.is_(True))
-            q = q.where(OfficialSource.source_id.in_(force)) if force else q.where(OfficialSource.next_due_at <= now)
+            q = q.where(OfficialSource.source_id.in_(force)) if force else q.where(OfficialSource.next_due_at <= now + DUE_GRACE)
             ids = list(s.scalars(q.order_by(OfficialSource.parent_id.is_not(None), OfficialSource.refresh_days,
                                             OfficialSource.source_id)))
         if force and (unknown := set(force) - set(ids)):
@@ -397,7 +400,7 @@ class SyncJob:
             for url in urls:
                 existing = s.scalar(select(OfficialSource).where(OfficialSource.canonical_url == url))
                 if existing is not None:
-                    if existing.enabled and existing.next_due_at <= now:
+                    if existing.enabled and existing.next_due_at <= now + DUE_GRACE:
                         due.append(existing.source_id)
                     continue
                 ctype = child_type(url)
@@ -743,4 +746,3 @@ def pending_records(db: Database, limit: int = 200) -> list[dict]:
                  "title": r.title, "category": r.category, "question": r.question, "published_on": r.published_on,
                  "effective_from": r.effective_from, "expires_on": r.expires_on, "reason": r.review_reason,
                  "url": r.url, "body": r.body} for r in rows]
-

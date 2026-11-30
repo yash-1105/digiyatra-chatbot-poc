@@ -133,7 +133,8 @@ def _existing_videos(job, row) -> dict[str, OfficialRecord]:
 def _video_candidate(row, vid: str, title: str, *, description: str = "", published: str | None = None,
                      media: dict | None = None) -> P.Candidate:
     body = f'Official Digi Yatra Foundation YouTube video: "{title}".'
-    if description:
+    description, _ = P.strip_statistics(description)
+    if description and not assess_input(description).injection:  # untrusted text
         body += "\n" + description
     topic = S.classify(title + " " + description)[0]
     extra = {"source_kind": "video", "platform": "youtube", "external_id": vid, "account_id": S.YOUTUBE_CHANNEL_ID,
@@ -177,11 +178,15 @@ def verify_videos(job, fetcher, row, ids: dict[str, str]) -> tuple[list[P.Candid
 
 
 def _api(fetcher, path: str, params: dict, key: str, quota: list[int], cost: int):
-    """YouTube Data API v3 call. The key is sent as a query parameter (documented) and is never logged,
-    stored or returned; only reason codes leave this function on failure."""
-    url = f"https://www.googleapis.com/youtube/v3/{path}?" + urlencode({**params, "key": key})
+    """YouTube Data API v3 call. The key travels in a request header (never in a URL) and is never
+    logged, stored, returned or forwarded on a redirect; only reason codes leave this function on failure."""
+    url = f"https://www.googleapis.com/youtube/v3/{path}?" + urlencode(params)
     quota[0] += cost
-    return json.loads(fetcher.get(url, "json", respect_robots=False).body)
+    return json.loads(fetcher.get(url, "json", respect_robots=False, api_key=key).body)
+
+
+def _count(job, reason: str) -> None:
+    job.stats.failures[reason] = job.stats.failures.get(reason, 0) + 1
 
 
 def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
@@ -193,6 +198,7 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
                       "verified via oEmbed only (no upload/playlist discovery, no descriptions or durations)")
         return
     quota = [0]
+    existing = _existing_videos(job, row)
     try:
         ch = _api(fetcher, "channels", {"part": "contentDetails,snippet", "id": S.YOUTUBE_CHANNEL_ID}, key, quota, 1)
         uploads = ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
@@ -209,18 +215,27 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
                 found.setdefault(vid, {"discovered_via": "channel uploads (YouTube Data API)"})
             token = page.get("nextPageToken")
             oldest = min((i["contentDetails"].get("videoPublishedAt", "9")[:10] for i in page.get("items", [])), default="9")
-            if not token or (row.cursor and oldest < since) or len(found) >= job.s.sync_youtube_max_videos:
+            if not token or (row.cursor and oldest < since) or len(found.keys() - existing) >= job.s.sync_youtube_max_videos:
                 break
         playlists = _api(fetcher, "playlists", {"part": "snippet", "channelId": S.YOUTUBE_CHANNEL_ID, "maxResults": 50},
                          key, quota, 1).get("items", [])[:10]
         for pl in playlists:
-            items = _api(fetcher, "playlistItems", {"part": "contentDetails", "playlistId": pl["id"], "maxResults": 50},
-                         key, quota, 1).get("items", [])
+            try:
+                items = _api(fetcher, "playlistItems", {"part": "contentDetails", "playlistId": pl["id"], "maxResults": 50},
+                             key, quota, 1).get("items", [])
+            except FetchError as exc:
+                if exc.status not in (403, 404):
+                    raise
+                _count(job, "youtube_playlist_unavailable")  # e.g. made private between the two calls
+                continue
             for it in items:
                 found.setdefault(it["contentDetails"]["videoId"], {"discovered_via": "official playlist (YouTube Data API)"}) \
                     .setdefault("playlists", []).append(pl["snippet"]["title"][:120])
-        existing = _existing_videos(job, row)
-        ids = list(dict.fromkeys([*found, *existing]))[: job.s.sync_youtube_max_videos]
+        # Known videos are always refreshed (1 unit per 50), so the limit can never look like a removal.
+        # It only bounds new videos per run; the cursor stays put until any backlog has been collected.
+        new = [v for v in found if v not in existing]
+        backlog = len(new) > job.s.sync_youtube_max_videos
+        ids = [*existing, *new[: job.s.sync_youtube_max_videos]]
         cands, newest, caption_checks = [], row.cursor or "", 0
         for i in range(0, len(ids), 50):
             batch = _api(fetcher, "videos", {"part": "snippet,contentDetails,status", "id": ",".join(ids[i:i + 50])},
@@ -231,26 +246,39 @@ def _youtube(job, fetcher, row: OfficialSource, spec) -> None:
                     continue
                 pub = sn.get("publishedAt", "")[:10] or None
                 newest = max(newest, pub or "")
+                prior = existing.get(vid)
                 media = {**found.get(vid, {"discovered_via": "previous synchronisation"}),
                          "duration_s": S.iso_duration(cd.get("duration")),
                          "languages": sorted({x for x in (sn.get("defaultLanguage"), sn.get("defaultAudioLanguage")) if x}),
                          "captions_flag": cd.get("caption") == "true", "transcript_status": "metadata_only",
                          "transcript_reason": "caption download needs channel-owner authorisation"}
-                prior = existing.get(vid)
+                if prior and (prior.media or {}).get("discovered_via"):
+                    media["discovered_via"] = prior.media["discovered_via"]  # stable provenance: no false new version
                 if cd.get("caption") == "true" and caption_checks < job.s.sync_youtube_caption_checks and (
                         prior is None or (prior.media or {}).get("captions_flag") is not True):
                     caption_checks += 1
-                    tracks = _api(fetcher, "captions", {"part": "snippet", "videoId": vid}, key, quota, 50).get("items", [])
-                    media["caption_tracks"] = sorted({f"{t['snippet'].get('language')}:{'auto' if t['snippet'].get('trackKind') == 'asr' else 'human'}"
-                                                      for t in tracks})
-                    media["transcript_status"] = "available_owner_authorisation_required" if tracks else "metadata_only"
+                    tracks = []
+                    try:
+                        tracks = _api(fetcher, "captions", {"part": "snippet", "videoId": vid}, key, quota, 50).get("items", [])
+                    except FetchError as exc:
+                        # Optional detail: captions.list is documented as OAuth-only. `captions_flag`
+                        # (videos.list) already records availability, so a refusal never stops the sync.
+                        if exc.status not in (401, 403, 404):
+                            raise
+                        _count(job, "youtube_caption_tracks_unavailable")
+                        if exc.status != 404:
+                            caption_checks = job.s.sync_youtube_caption_checks  # no more 50-unit attempts this run
+                    if tracks:  # absent when empty, so the next run produces the same content hash
+                        media["caption_tracks"] = sorted({f"{t['snippet'].get('language')}:{'auto' if t['snippet'].get('trackKind') == 'asr' else 'human'}"
+                                                          for t in tracks})
+                        media["transcript_status"] = "available_owner_authorisation_required"
                 elif prior and (prior.media or {}).get("caption_tracks"):
                     media["caption_tracks"] = prior.media["caption_tracks"]
-                    media["transcript_status"] = prior.media.get("transcript_status", "metadata_only")
+                    media["transcript_status"] = "available_owner_authorisation_required"
                 cands.append(_video_candidate(row, vid, sn.get("title", "")[:300],
                                               description=S.relevant_description(sn.get("description", "")),
                                               published=pub, media=media))
-        _store_videos(job, row, spec, cands, set(), cursor=newest or row.cursor,
+        _store_videos(job, row, spec, cands, set(), cursor=row.cursor if backlog else newest or row.cursor,
                       quota_note=f"YouTube Data API units used last run: {quota[0]} (free daily quota "
                                  f"{job.s.sync_youtube_daily_quota})")
     except (KeyError, IndexError, ValueError) as exc:
@@ -394,4 +422,3 @@ def import_social(job, platform: str, data: bytes, handle: str | None = None) ->
         r.cursor = max(r.cursor or "", newest) or None
     return {"source_id": sid, "posts": len(posts), "ingestible": len(cands), "withdrawn": withdrawn,
             "excluded": len(posts) - len(cands) - len(withdrawn_ids)}
-

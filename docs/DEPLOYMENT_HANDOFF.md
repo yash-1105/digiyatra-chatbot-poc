@@ -351,7 +351,7 @@ Full design, inventory and measurements: `docs/OFFICIAL_SOURCE_SYNC_REPORT.md`.
 - **Content approval:** new or changed consequential records (`risk=high`) stay `pending_review` until a named reviewer verifies them. Content-owner sign-off of the original manifest remains pending.
 - **Moving reviewed knowledge to production.** Deploying code does **not** copy any local database. Use the insert-only bundle:
   1. Locally (Hostinger dev DB): `python -m app.cli sync-export --out ../.cache/exports/official-<date>.json`. The file is mode 0600 and holds public official text plus review metadata only: no chat, analytics, users or keys.
-  2. Copy it to the laptop with SFTP. After the code with migration 0005 is deployed, point `DATABASE_URL` at production (as for `create-admin`, §9 Option B) and run `python -m app.cli sync-import-bundle <file> --dry-run`, then run it again without `--dry-run`.
+  2. Copy it to the laptop with SFTP. After the code with migration 0005 is deployed, point `DATABASE_URL` at production (as for `create-admin`, §9 Option B) and run `python -m app.cli sync-import-bundle <file> --dry-run`, then run it again without `--dry-run`. **Add `--as-pending` to both commands:** the local database contains records auto-verified by a development-only setting.
   3. The import verifies the SHA-256 digest and **only inserts**. Existing production sources, schedules, records, reviews and publications are never updated or deleted. Identical records are skipped. A record whose production version is already verified with different text is imported as `pending_review`. `--as-pending` re-queues everything for production review.
   4. Run `python -m app.cli sync-review-report` against production if anything is pending, then `python -m app.cli sync-publish`, which validates the index build before activation. API instances pick up the new publication within `OFFICIAL_KNOWLEDGE_REFRESH_CHECK_S`.
 - **Blocked Foundation pages:** see `docs/MANUAL_IMPORT_FOUNDATION.md`.
@@ -362,39 +362,31 @@ Full design, inventory and measurements: `docs/OFFICIAL_SOURCE_SYNC_REPORT.md`.
 
 | Item | Status |
 |---|---|
-| Railway Config-as-Code → IaC migration before 2026-12-01 (§18) | **Open**: needs the authenticated Railway CLI on the laptop |
+| Railway Config-as-Code → migration before 2027-01-01 (`FINAL_DEPLOYMENT_READINESS.md` §4) | **Open**: needs the authenticated Railway CLI on the laptop |
 | Backend deploy with migration 0005 | Not deployed |
 | `OFFICIAL_KNOWLEDGE_SERVING_ENABLED` in production | Off |
 | Railway cron service `30 21 * * 6` | Designed, **not provisioned**; production scheduling disabled |
 | Knowledge transfer bundle import | Not run; requires the deploy first |
 | Docker image build verification | Pending (no Docker daemon on Hostinger) |
 
-## 18. Railway Config-as-Code deprecation (verified 2026-11-25)
+## 18. Railway Config-as-Code deprecation (re-verified 2026-11-30)
 
-Railway's official documentation (`docs.railway.com/reference/config-as-code`, `/infrastructure-as-code`) states that Config as Code (`railway.toml` / `railway.json`) is deprecated. Existing files keep working for legacy services **until 2026-12-01**. New services cannot opt in. The replacement is Infrastructure as Code (`.railway/railway.ts`). The public IaC reference does not document Dockerfile-path or cron options, so no hand-written replacement is committed. The supported route preserves the live service settings exactly. On the laptop with the authenticated Railway CLI, before 2026-12-01:
-
-```bash
-railway config migrate                    # preview only; writes nothing
-railway config migrate --apply            # writes .railway/railway.ts from the LIVE service settings
-railway config plan                       # review: Dockerfile path, start command, health check, replicas
-railway config migrate cutover            # stop reading railway.toml (no deploy, settings unchanged)
-railway config migrate status             # verify; `railway config migrate undo` reverts the cutover
-```
-
-Commit `.railway/railway.ts` only after reviewing that it contains `preserve()` placeholders and no secret values. Delete `railway.toml` only after the cutover. The earlier deployment report notes that the service's Dockerfile path and settings were also set explicitly on Railway, which limits the risk at the cutoff. Run `railway config plan` to confirm this. The new cron service is created through IaC or the dashboard, because Config as Code is unavailable to new services.
+Existing `railway.toml` files work for legacy services until the hard cutoff on **2027-01-01**; new services cannot opt in. File values are never copied to the dashboard, and `railway config apply` deletes resources missing from its file. **Follow the dashboard-only procedure in [`FINAL_DEPLOYMENT_READINESS.md`](FINAL_DEPLOYMENT_READINESS.md) §4, and do not run `railway config apply`.**
 
 ## 19. Production rollout runbook for Tasks 1–3 (prepared; NOT executed)
+
+**Superseded by [`FINAL_DEPLOYMENT_READINESS.md`](FINAL_DEPLOYMENT_READINESS.md) §7–8; use that plan where they differ.** In particular, never roll back the backend image on its own after migration 0006, because the old image cannot start.
 
 **None of these steps has been run.** Each one needs separate owner approval. Run them from the authenticated laptop, not from Hostinger. Production keys stay in Railway and Vercel.
 
 **0. Prerequisites**
-- Migrate Railway Config as Code to IaC before 2026-12-01 (§18).
+- Complete the Railway configuration migration before 2027-01-01 (§18).
 - Pull `feature/official-source-sync`, or `main` once merged.
 - Place the private `knowledge/deploy/` folder in the checkout.
 - `cd backend && python -m pytest`, then `scripts/make_railway_context.sh && scripts/make_railway_context.sh --job`.
 - Check both inventories in `.cache/railway-context*-inventory.json`: `clean=true`, 119 corpus chunks.
 
-**1. Back up and plan.** Take a Railway PostgreSQL backup or snapshot. Migrations 0005 and 0006 are **additive** (new tables and nullable columns only): existing `knowledge_revision`, admin, analytics and FAQ rows are untouched. The rollback path is `alembic downgrade 0004_supplemental_knowledge`. Prefer leaving the new tables in place and disabling the feature flags.
+**1. Back up and plan.** Take a Railway PostgreSQL backup or snapshot. Migrations 0005 and 0006 are **additive** (new tables and nullable columns only): existing `knowledge_revision`, admin, analytics and FAQ rows are untouched. Prefer disabling the feature flags. To run the previous image, first follow the stamp procedure in `FINAL_DEPLOYMENT_READINESS.md` §8; `downgrade` would drop the new tables.
 
 **2. Deploy the backend** (existing private upload path; never a GitHub-only build):
 

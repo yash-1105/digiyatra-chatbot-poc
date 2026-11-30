@@ -51,7 +51,8 @@ _filter = RedactingFilter()
 def configure_logging(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     _filter.set_secrets([value.get_secret_value() for value in
-                        (settings.sarvam_api_key, settings.anthropic_api_key, settings.novita_api_key, settings.proxy_shared_secret) if value]
+                        (settings.sarvam_api_key, settings.anthropic_api_key, settings.novita_api_key, settings.proxy_shared_secret,
+                         settings.youtube_api_key) if value]
                        + [settings.database_url])
     root = logging.getLogger()
     if not any(isinstance(h, logging.StreamHandler) and getattr(h, "_dy", False) for h in root.handlers):

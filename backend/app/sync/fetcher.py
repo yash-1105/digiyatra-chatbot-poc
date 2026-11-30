@@ -31,6 +31,7 @@ XML_TYPES = {"application/xml", "text/xml", "application/rss+xml", "application/
 PDF_TYPES = {"application/pdf"}
 JSON_TYPES = {"application/json", "text/json"}
 RETRYABLE = {429, 500, 502, 503, 504}
+API_KEY_HEADER = "X-Goog-Api-Key"
 
 
 class FetchError(Exception):
@@ -174,6 +175,8 @@ class SecureFetcher:
                     self._check_peer(rsp)
                     self.stats.statuses[str(rsp.status_code)] = self.stats.statuses.get(str(rsp.status_code), 0) + 1
                     if rsp.status_code in (301, 302, 303, 307, 308):
+                        if API_KEY_HEADER in headers:  # a credential is never forwarded anywhere
+                            raise FetchError("unexpected_redirect", rsp.status_code)
                         location = rsp.headers.get("location")
                         if not location:
                             raise FetchError("redirect_without_location", rsp.status_code)
@@ -214,7 +217,7 @@ class SecureFetcher:
         raise FetchError("too_many_redirects")
 
     def get(self, url: str, kind: str, *, etag: str | None = None, last_modified: str | None = None,
-            respect_robots: bool = True) -> FetchResult:
+            respect_robots: bool = True, api_key: str | None = None) -> FetchResult:
         allowed, limit = {
             "html": (HTML_TYPES, self.s.sync_max_html_bytes),
             "xml": (XML_TYPES | {"text/html"}, self.s.sync_max_html_bytes),
@@ -226,6 +229,8 @@ class SecureFetcher:
             raise FetchError("disallowed_by_robots")
         headers = {"Accept": {"html": "text/html,application/xhtml+xml", "xml": "application/rss+xml,application/xml,text/xml",
                               "pdf": "application/pdf", "json": "application/json"}[kind]}
+        if api_key:
+            headers[API_KEY_HEADER] = api_key
         if etag:
             headers["If-None-Match"] = etag
         if last_modified:

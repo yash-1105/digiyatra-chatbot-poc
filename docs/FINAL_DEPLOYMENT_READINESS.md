@@ -1,0 +1,231 @@
+# Final integration and deployment readiness (Tasks 1–3)
+
+Verified 2026-11-30 on `feature/official-source-sync`. **Nothing was merged, deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
+
+## 1. Defects found and fixed in this review
+
+Each was reproduced by a failing test before the fix.
+
+| Defect | Effect in production | Fix |
+|---|---|---|
+| A source is due one interval after it *finishes*, which is just after the next cron start | Weekly sources refreshed every 2 weeks and fortnightly sources every 3 (`[0,2,0,2]` due instead of `[1,2,1,2]`) | 12-hour due grace (`DUE_GRACE`) |
+| `captions.list` is documented as OAuth-only, and a refusal (401/403/404) failed the whole YouTube source | With an API key, video discovery could fail entirely | Track listing is optional and stops after one refusal. Availability comes from `videos.list` (`contentDetails.caption`) |
+| The video cap also dropped known videos | Once the channel passed 60 videos, live videos could be marked withdrawn and the backlog skipped | Known videos are always refreshed. The cap limits new videos per run, and the cursor waits for the backlog |
+| Unstable metadata (`discovered_via`, empty `caption_tracks`) changed the content hash | Unchanged videos were queued for review again | Stable provenance; empty values omitted |
+| One unavailable playlist (403/404) failed the source | No YouTube update | That playlist is skipped and counted |
+| Video descriptions were not screened | Injection text or usage statistics could be stored | Statistics stripped; descriptions with injection text dropped |
+| The API key was sent in the URL and missing from the log redactor | No leak found (`httpx` is held at WARNING), but URLs are easily exposed | `X-Goog-Api-Key` header, never forwarded on redirects; key added to the redactor |
+
+**Runbook defect (not a code change): rolling back the image alone causes an outage.** After migration 0006, the previous image exits at start-up with `Can't locate revision identified by '0006_social_media_sources'`. This was reproduced on SQLite and PostgreSQL. Use §8.
+
+## 2. Test results (2026-11-30, after the fixes)
+
+| Check | Result |
+|---|---|
+| Backend, offline | **687 passed**, 5 skipped (PostgreSQL-only), 15 live tests deselected, 0 failed |
+| PostgreSQL 16.2 (local socket only) | **155 passed** (sync, review, social, history, admin, analytics, API), then **79 passed** (enrichment, FAQ, security, PostgreSQL-only). The 5 PostgreSQL-only tests are in both runs |
+| Ruff; frontend typecheck, lint and production build | Pass |
+| Expanded evaluation, **mocked** models: 92 intents × 3 providers × English/Hindi/Hinglish | 828/828, 0 critical failures |
+| Browser E2E, **mocked** models, desktop and mobile | 27/27, 0 outbound attempts |
+| `pip-audit` (lockfile), `npm audit --omit=dev` | No known vulnerabilities |
+| Rollback drill, 0004 → 0006 → stamp 0004 → old code's migration step → stamp 0006 → new code's migration step | Pass on SQLite and PostgreSQL; all 12 source rows kept. Only the migration step was run, not the full API |
+
+**Not verified:**
+- Live answers from any of the three models: there are no provider keys on this server.
+- The real YouTube key: it can't be read from here, and no request was made with it. A request with a *fake* key confirmed only that Google reads the header.
+- The Docker image build, and any current Railway or Vercel setting.
+
+## 3. YouTube integration
+
+- **Configuration:** `Settings.youtube_api_key` reads `YOUTUBE_API_KEY` (tested). An empty value falls back to oEmbed.
+- **Discovery (mocked tests):** uploads, up to 10 playlists (first 50 items each), descriptions, duration, language, publication date and the caption flag. Only public videos on the official channel ID are accepted. Runs are fortnightly and incremental. Videos stay metadata-only and captions are never downloaded.
+- **Quota:** usually about 5–20 units per run. `captions.list` costs 50 units per attempt, with at most 10 attempts per run, so a run should stay under about 550 of the default 10,000 units a day (retries excluded).
+- **Retention:** Google's developer policies appear to require non-authorised data to be refreshed or deleted within 30 days. That wording came from a summary, so **confirm it before launch**. A 14-day refresh fits that limit, but if YouTube sync fails for nearly 30 days, fix it or remove the stored data. Nothing deletes it automatically.
+
+**Which service needs the key:** only `knowledge-sync`. The API never calls YouTube, and Vercel must never have the key. First check where the variable is now (names only; don't reveal the value):
+
+| Where it is now | What to do |
+|---|---|
+| Project → Shared Variables | On `knowledge-sync`, set `YOUTUBE_API_KEY=${{shared.YOUTUBE_API_KEY}}`. Don't share it with the backend |
+| Backend service | Preferred: enter it directly on `knowledge-sync`, confirm a run, then remove it from the backend. Temporary alternative: `${{<backend-service-name>.YOUTUBE_API_KEY}}`. The reference breaks if the backend's copy is removed |
+
+Railway doesn't document references to **sealed** variables, so don't rely on one. Set the value directly on `knowledge-sync` and seal it there if wanted (this can't be undone). In Google Cloud, restrict the key to **YouTube Data API v3**. Don't use an HTTP-referrer restriction, because this is a server-side job. An IP restriction needs a fixed egress IP.
+
+## 4. Railway configuration migration (hard cutoff 2027-01-01)
+
+**Verified on 2026-11-30:** Railway's Config as Code page says existing files work for legacy services "until **2027-01-01**", and the Infrastructure as Code (IaC) page calls it a "hard cutoff". New services cannot opt in. Neither page mentions an extension; the 2026-12-01 date in older reports is out of date.
+
+Two facts decide the procedure:
+1. **File values are never copied to the dashboard.** When the file stops being read, the dashboard values apply. An older report says they were set explicitly; check that.
+2. **`railway config apply` deletes resources missing from the IaC file.** The IaC reference doesn't document a Dockerfile path, restart policy or cron schedule. **Don't run `railway config apply`.** Railway's own route is `railway config migrate --apply`, then `cutover`. `--apply` only writes a file, and neither command deploys, but this rollout doesn't need them.
+
+**Procedure: dashboard settings only, after the backend release (§7 step 2) is stable and before 2027-01-01**
+1. Record the backend's current settings and take screenshots without variable values.
+2. Set these on the **existing** backend service, then review Railway's staged changes. They should list only these settings:
+
+   | Setting | Value |
+   |---|---|
+   | Variable `RAILWAY_DOCKERFILE_PATH` | `backend/Dockerfile` (root directory unchanged) |
+   | Start command | `./scripts/start.sh` |
+   | Health check | `/api/v1/health`, timeout 120 s |
+   | Restart policy | On failure, 5 retries |
+   | Replicas | 1 |
+
+3. If **Config File path** is set, clear it. With no path set, Railway still reads a root `railway.toml`, so step 4 is also needed. Railway doesn't document this rule for `railway up` uploads; the context in step 4 avoids relying on it.
+4. Deploy the backend from `.cache/railway-context-sync`. Apart from having no `railway.toml`, it is the same as the API context. The service's start command decides what runs.
+5. Check the logs, health, public URL, database and replica count. Only then delete `railway.toml` from the repository in a separate commit. Update `make_railway_context.sh` (it copies that file) and `.dockerignore` in the same commit.
+
+Don't change the Postgres service, domains, other variables, billing or spending limits. **To undo before the cutoff:** restore the Config File path if there was one, then deploy a context that contains `railway.toml`.
+
+## 5. Synchronisation service (designed, not created)
+
+| Setting | Value |
+|---|---|
+| Service | One service, `knowledge-sync`, in the existing project and environment. No domain, volume or health check; 1 replica |
+| Source | `.cache/railway-context-sync` through `railway up` (never GitHub: the corpus is private) |
+| Start command | `./scripts/sync.sh` |
+| Cron | `30 21 * * 6` UTC = Sunday 03:00 IST. Railway may start it a few minutes off schedule and skips a run if the previous one is still active |
+| Restart policy | Never |
+| Variables | `DATABASE_URL=${{Postgres.DATABASE_URL}}` (use the real service name), `ENVIRONMENT=production`, `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED=false`, `OFFICIAL_SOURCE_LOOKUP_ENABLED=false` at first, `YOUTUBE_API_KEY` (§3). No AI provider keys |
+
+- **Production configuration check:** it runs in the API app, not in the sync CLI. If the first run reports missing configuration, stop and check. Don't copy the backend's secrets across.
+- **Safe first deploy:** Railway doesn't document whether a new cron service runs on its first deploy. With lookup set to `false`, the job runs migrations and exits with code 3 without fetching anything. Railway may show that run as failed, which is expected. This is why the backend is deployed first.
+- **Termination:** the job closes its connections and exits. The default run limit is 900 s, and a watchdog stops the process 60 s later. A database lease prevents overlapping runs.
+
+**Extra monthly cost (an estimate; nothing has been measured on Railway).** Rates checked 2026-11-30: $0.000463 per vCPU-minute, $0.000231 per GB-minute, $0.05 per GB egress.
+
+| Case | Per run | Per month (4.35 runs) |
+|---|---|---|
+| Expected: 2 min, 0.3 GB, 30 CPU-seconds | $0.00037 | **about $0.002** |
+| Deliberately high: 1 vCPU and 1 GB for 16 min | $0.011 | **about $0.05** |
+
+- The deliberately high case is **not a billing cap**: it assumes 1 vCPU and 1 GB, and excludes manual runs.
+- Plan credit may cover the cost. Not included: container start-up, builds, taxes, egress, and small Postgres growth (the local database is about 0.5 MB).
+- There is no Redis, extra database, always-on worker or paid API. YouTube uses free quota.
+- Railway's cron page doesn't state how cron jobs are billed, so compare actual usage after two runs. Reaching a compute **hard limit stops all workloads**. Check the remaining headroom, but don't change the limit.
+
+## 6. Merge, package and access status
+
+- **Merge:** `main` (`7353a9d`) is an ancestor of the feature branch, so the merge is a fast-forward with no conflicts. Migrations 0001–0006 are in one chain.
+- **Private files and secrets:** path and secret-pattern scans of every branch commit were clean. The only `.env` files tracked are the `.env.example` templates.
+- **Unfinished code:** a marker search (TODO, FIXME, NotImplemented) of the backend app and frontend source found nothing.
+- **Automatic deploys:** GitHub shows no deployments or commit statuses, so there is no sign of any. The token can't list webhooks. **Before merging, check that neither Railway nor Vercel deploys `main` automatically.** A GitHub build of the backend has no private corpus.
+- **Packages:** `scripts/make_railway_context.sh` and the same script with `--job` build the private contexts. Use them only if the inventory shows the commit being released, `backend_worktree_clean: true` and 119 chunks.
+
+**Deployment access: use the MacBook for this release.** Hostinger can keep the files separate, but not the risk:
+- **Railway CLI:** it stores its login in `~/.railway`, and its config source shows no setting to move that folder. Isolation means changing `HOME` for that one process.
+- **Vercel CLI:** it supports `--global-config DIR`, and tokens can be limited to one project with an expiry date.
+- **Why not Hostinger:** other projects share this server. Any process running as this user could read a stored token. A Railway project token covers the whole environment and can manage its variables. A Railway browser login has wider access.
+
+If the owner later accepts that risk:
+1. Pin the CLIs under `.tools/`, with npm's cache inside the project. `@railway/cli` downloads its binary from GitHub Releases after install, so review that first.
+2. Run Railway as `HOME=$PWD/.tools/railway-home .tools/…/railway …` for that command only, with mode 0700 folders.
+3. Run Vercel as `vercel --global-config $PWD/.tools/vercel-config …`.
+4. Sign in to Railway with `railway login --browserless` and approve the code in a browser. Alternatively, create an environment-scoped project token in the dashboard. For Vercel, create a project-scoped, expiring token in the browser. Enter tokens at a hidden prompt, never in chat or on a command line.
+5. Link only the **existing** projects, never run `railway init`, and revoke access afterwards.
+
+On the MacBook, check the existing logins with `railway whoami` and `vercel whoami`. If one has expired, run `railway login` or `vercel login`.
+
+## 7. Deployment plan (each step needs approval)
+
+**0. Before starting**
+- Check for automatic deploys (§6), spending headroom, and the Railway and Vercel project and service names.
+- In Railway, open the Postgres volume's Backups tab. Take a manual backup and confirm it is listed. If backups aren't available on this plan, make a private `pg_dump` from the MacBook. **Don't continue without a backup.**
+- Record the current backend and Vercel deployment IDs, the release commit, and the current 119-chunk health result.
+
+**1. Merge:**
+```bash
+git fetch origin && git switch main && git pull --ff-only
+git merge --ff-only origin/feature/official-source-sync
+git push --dry-run origin main && git push origin main
+```
+On the MacBook, update the checkout the same way, add the private `knowledge/deploy/` files and set up `backend/.venv`. Run the tests, then build both contexts. Check both inventories and compare the corpus hash with Hostinger's (`adff17c04192…`).
+
+**2. Deploy the backend** with `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED=false` and `FAQ_CACHE_ENABLED=false`. Leave other variables alone.
+```bash
+railway up .cache/railway-context --path-as-root --no-gitignore --project <project-id> --environment production --service <backend-service> --detach
+```
+This is also the first real Docker build. If the build fails, the database is untouched.
+
+**3. Migrations:** `start.sh` applies 0005 and 0006 before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
+
+**4. Existing knowledge:** confirm 119 corpus chunks, plus admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
+
+**5. Reviewed supplemental knowledge:** there is **nothing human-reviewed to import yet**. The local database's 15 `verified` records were auto-approved by a development-only setting. Collecting records in production (step 9) is simpler. If a bundle is needed later, always use `--as-pending`:
+```bash
+python -m app.cli sync-import-bundle <file> --as-pending --dry-run
+python -m app.cli sync-import-bundle <file> --as-pending
+```
+Then a named reviewer decides. The first YouTube API run will add detail to any imported oEmbed videos and queue new versions for review.
+
+**6. Deploy the frontend after the backend:** use the existing Vercel project (Root Directory `frontend`) and the MacBook's existing link. Check the project name, then run the same production command as before (`vercel --prod`). No new variables are needed. From reading the code, the new frontend also works with the previous backend: the new response fields are optional and clearing server context is best-effort.
+
+**7–8. Create `knowledge-sync`** with the §5 settings and lookup set to `false`. Add the key as described in §3, then deploy:
+```bash
+railway up .cache/railway-context-sync --path-as-root --no-gitignore --project <project-id> --environment production --service knowledge-sync --detach
+```
+Confirm that no source was fetched. Leave the cron schedule unset until step 9 succeeds, if Railway allows it. Otherwise, do step 9 before the next scheduled time.
+
+**9. First sync:** set `OFFICIAL_SOURCE_LOOKUP_ENABLED=true` on `knowledge-sync` **only**, apply the change and set the cron schedule. If that doesn't start a run, start one:
+```bash
+railway cron run --project <project-id> --environment production --service knowledge-sync
+```
+- **Process:** it must exit. Exit codes 1 and 2 need investigating.
+- **Logs:** look at the failure reasons. `youtube_caption_tracks_unavailable` is acceptable. `budget_exhausted_remaining` means some sources are still due, so run it once more. The Foundation site is expected to be blocked.
+- **YouTube:** the source's `quota_note` should say "units used". If it says the key isn't configured, the job used oEmbed.
+- **Cost:** record the run time and usage.
+
+**10. Review, then enable serving.** In the running backend container (`railway ssh`, if available), from `/app/backend`:
+```bash
+umask 077; python -m app.cli sync-review-report --out /tmp/review
+# A named reviewer edits the decision sheet; every group defaults to "defer"
+python -m app.cli sync-review-apply /tmp/review/<pack>.decisions.json --reviewer "<name>"
+python -m app.cli sync-publish && python -m app.cli ops-report
+```
+Copy the pack and the edited decision sheet out privately **before** any restart, because `/tmp` is temporary. Once a publication exists, set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=true` on the backend. Check 119 corpus chunks plus the published records. Keep auto-publish off.
+
+**11. Live models:** the owner sets the spending caps. Run this on the MacBook, reading the secret at a hidden prompt:
+```bash
+cd backend
+read -rs PROXY_SHARED_SECRET; export PROXY_SHARED_SECRET
+PYTHONPATH=. .venv/bin/python -m evaluation.expanded --live --url https://digiyatra-chatbot-poc.vercel.app --inr <cap> --usd <cap>
+unset PROXY_SHARED_SECRET
+```
+Review Sarvam, Anthropic and Novita separately in English, Hindi and Hinglish. A provider failure must never switch to another provider.
+
+**12. History on the production site:** in a fresh browser profile, check these by hand with made-up, non-personal questions:
+- refresh, browser restart and follow-up questions
+- switching model and language
+- Clear, including while an answer is loading
+
+These chats count in production analytics, so keep them few. Run the expiry and redaction tests only on the synthetic stack. Never run the E2E scripts against production.
+
+**13. Security review:** repeat the public checks for health, 401 and 404 responses, cookies, CSP and headers, rate limiting, and secrets in the browser bundle. Check the sync logs for secrets and confirm that the backend and Vercel don't have the YouTube key. Confirm that chat doesn't fetch external sources, then update `SECURITY_AUDIT_REPORT.md`. This is not a CERT-In certification.
+
+**14.** If a release fails, follow §8. Once it is stable, complete §4 before **2027-01-01**.
+
+## 8. Rollback
+
+| Failure | Action |
+|---|---|
+| Build failed, or the database is still on 0004 | Leave or redeploy the previous version. No database change is needed |
+| **The database is on 0006 and the old backend is needed** | Use the procedure below **before** starting or restarting the old image |
+| Bad published knowledge | `python -m app.cli sync-rollback`, or set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false` |
+| Sync problem | Remove the cron schedule, set `OFFICIAL_SOURCE_LOOKUP_ENABLED=false` on `knowledge-sync`, and stop any active run. Serving continues from the last publication |
+| Frontend problem | Promote the previous Vercel deployment. The backend can stay on the new version |
+| Database damage | Stop writes and get owner approval. Restoring the Railway backup **loses later data**. It creates a new volume and leaves the old one unmounted |
+
+**Old backend after migration 0006 (keeps all data):**
+1. Pause the cron schedule and make sure no sync is running, because `sync.sh` also runs migrations. Take a backup. Prefer turning off flags or fixing forward if the new backend is healthy.
+2. In the **new** release's environment (`/app/backend`, or the matching MacBook checkout connected privately to production), run `python -m alembic stamp 0004_supplemental_knowledge`. This changes only the version marker. Don't run `downgrade`, which drops tables. Don't restart the new image now: it would try to create tables that already exist, and fail.
+3. Roll back straight away to the recorded Railway deployment. This restores its image **and custom variables**. Retention of removed images depends on the plan: 72 hours on Hobby, 120 hours on Pro. If the image is gone, rebuild the recorded production commit with its matching private corpus. Don't assume that commit is the old `main`. Check health, then variables.
+4. Before any new release, pause the old service's restarts and deploys. From the new release's code, run `python -m alembic stamp 0006_social_media_sources`, then deploy the new version straight away. The old image can't restart after this stamp. If a newer release adds migrations, still stamp 0006 first, so that its start-up applies only the later ones.
+
+**Keep access to a working environment for the new release's code** in case its container won't start. Without one, the stamp can't be run.
+
+## 9. Pending content (does not block deployment preparation)
+
+- **Local review queue:** **122** records (118 website and document records, 4 social posts). Nothing was approved in this review. Production will build its own queue. Sign-off of the original manifest is also pending.
+- **Office FAQ:** if it is a complete, approved **document**, add it through the private `knowledge/raw` → manifest → `ingest` route. That changes the corpus hash and the 119-chunk count, so it needs content-owner approval, new tests and a backend deploy. Website captures of allow-listed Foundation pages use `sync-import` and always need review. No architecture change is expected for formats the pipeline already reads (Markdown, DOCX, CSV); convert and check other formats first.
+- **Transcripts (VTT/SRT)** use `sync-import-transcript`. **Official X and LinkedIn exports** use `sync-import-social`. Both exist now, and consequential content needs review. Instagram and Facebook imports stay refused until an official account is verified.
+- **Foundation website:** still blocked for automated collection (HTTP 403 when last checked on 2026-11-25). No workaround was attempted.

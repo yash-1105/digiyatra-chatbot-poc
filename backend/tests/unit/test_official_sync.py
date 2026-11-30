@@ -344,6 +344,24 @@ def test_weekly_fortnightly_schedule_conditional_requests_and_persistence(env, m
     db2.engine.dispose()
 
 
+def test_exact_weekly_cron_never_skips_a_cycle(env, monkeypatch):
+    """Sources become due one interval after they FINISH, i.e. just after the next cron start."""
+    settings, db = env
+    site = Site({TRIAL: TRIAL_HTML, MOCA: MOCA_HTML})
+    start = J.utcnow()
+    monkeypatch.setattr(J, "utcnow", lambda: start + timedelta(minutes=2))  # first run finishes two minutes in
+    run(settings, db, site, ["dyf-international-trial", "moca-digital-initiatives"])
+    with db.session() as s:
+        for row in s.scalars(select(OfficialSource)):
+            row.enabled = row.source_id in {"dyf-international-trial", "moca-digital-initiatives"}
+    due = []
+    for week in range(1, 5):  # cron jitter: starts up to three minutes early
+        now = start + timedelta(days=7 * week, minutes=-3 if week % 2 else 2)
+        monkeypatch.setattr(J, "utcnow", lambda now=now: now)
+        due.append(run(settings, db, site, None)[1].stats.sources_due)
+    assert due == [1, 2, 1, 2]  # weekly every week, fortnightly every second week
+
+
 def test_unchanged_changed_withdrawn_and_last_known_good(env):
     settings, db = env
     site = Site({MOCA: [MOCA_HTML, MOCA_HTML, MOCA_HTML.replace("Participation is voluntary.",
