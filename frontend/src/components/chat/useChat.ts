@@ -61,9 +61,10 @@ function storage(): Storage | null {
 
 function sanitizeSources(value: unknown): ChatSource[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  return value
-    .filter((s): s is ChatSource => typeof s === "object" && s !== null && typeof (s as ChatSource).title === "string")
-    .slice(0, 8)
+  const valid = value.filter((s): s is ChatSource => typeof s === "object" && s !== null && typeof (s as ChatSource).title === "string");
+  const evidence = valid.filter((s) => s.sourceType !== "curated_video").slice(0, 8);
+  const video = valid.find((s) => s.sourceType === "curated_video");
+  return [...evidence, ...(video ? [video] : [])]
     .map((s) => ({
       title: s.title.slice(0, 200),
       url: typeof s.url === "string" && /^https:\/\//.test(s.url) ? s.url : undefined,

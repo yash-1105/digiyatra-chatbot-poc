@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { BookOpen, ChevronDown, ExternalLink } from "lucide-react";
+import { BookOpen, ChevronDown, ExternalLink, PlayCircle } from "lucide-react";
 import type { ChatSource } from "@/lib/api";
 import { useChatText } from "./chat-language";
 import { cn } from "@/lib/cn";
@@ -17,10 +17,28 @@ export function SourceList({ sources }: { sources: ChatSource[] }) {
   const t = useChatText();
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  if (sources.length === 0) return null;
+  const video = sources.find((s) => s.sourceType === "curated_video"
+    && /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(s.url ?? ""));
+  const evidence = sources.filter((s) => s.sourceType !== "curated_video");
+  if (!video && evidence.length === 0) return null;
 
   return (
     <div className="mt-2 border-t border-line-soft pt-2">
+      {video ? (
+        <div className="mb-2 flex items-start gap-2 rounded-lg bg-brand-soft px-2.5 py-2 text-xs leading-snug">
+          <PlayCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+          <div className="min-w-0 space-y-1">
+            <p className="font-semibold text-ink">{video.title}</p>
+            <p className="text-ink-soft">{t.videoAttribution}</p>
+            <a href={video.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-6 items-center gap-1 font-semibold text-brand underline underline-offset-2">
+              {t.watchVideo}
+              <ExternalLink aria-hidden="true" className="h-3 w-3" />
+              <span className="sr-only"> ({t.newTab})</span>
+            </a>
+          </div>
+        </div>
+      ) : null}
+      {evidence.length > 0 ? <>
       <button
         type="button"
         aria-expanded={open}
@@ -29,11 +47,11 @@ export function SourceList({ sources }: { sources: ChatSource[] }) {
         className="flex items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
       >
         <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
-        {t.sources} ({sources.length})
+        {t.sources} ({evidence.length})
         <ChevronDown aria-hidden="true" className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} />
       </button>
       <ol id={panelId} hidden={!open} className="mt-2 space-y-1.5">
-        {sources.map((s, i) => (
+        {evidence.map((s, i) => (
           <li key={`${s.title}-${i}`} className="flex gap-2 text-xs leading-snug">
             <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-brand-soft text-[0.65rem] font-bold text-brand">
               {i + 1}
@@ -71,6 +89,7 @@ export function SourceList({ sources }: { sources: ChatSource[] }) {
           </li>
         ))}
       </ol>
+      </> : null}
     </div>
   );
 }

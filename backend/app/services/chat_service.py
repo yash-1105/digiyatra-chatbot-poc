@@ -39,6 +39,7 @@ from app.services.answering import (
 )
 from app.services.context import limited_history, optimized_context, select_context
 from app.services.conversation import ConversationStore, Turn
+from app.services.curated_videos import contextual_request, recommend
 from app.services.faq import ReviewedFAQs, faq_key
 from app.services.knowledge import (
     AIRPORT_TOPIC,
@@ -335,7 +336,7 @@ class ChatService:
         await self._usage(req, client, result.usage, "ok", int((time.perf_counter()-started)*1000), estimate, retrieval=retrieval)
         return result
 
-    def _recommend_video(self, req: ChatRequest, a, resp: ChatResponse) -> ChatResponse:
+    def _recommend_video(self, req: ChatRequest, a, resp: ChatResponse, previous: str | None) -> ChatResponse:
         """Attach one verified official video (metadata-only) when the user asks for a video, or a
         procedural answer would benefit from one. Never changes the grounded answer's claims; links come
         only from verified records; nothing is fetched."""
@@ -368,6 +369,17 @@ class ChatService:
         known = {s.url for s in resp.sources}
         videos = [v for v in videos if v.urls and v.urls[0] not in resp.answer]
         if not videos:
+            if contextual_only and not (previous and contextual_request(req.message)):
+                return resp
+            if video := recommend(req.message, previous):
+                item = Source(id=len(resp.sources) + 1, title=video.hindi_label if req.locale == "hi" else video.label,
+                              source_file="Digi Yatra Foundation", section="", snippet="", score=1.0,
+                              url=video.url, source_type="curated_video", platform="youtube")
+                update = {"sources": [*resp.sources, item]}
+                if resp.status != "answered" and previous and contextual_request(req.message):
+                    update.update(answer="इस विषय पर डिजी यात्रा फ़ाउंडेशन का वीडियो नीचे है।" if req.locale == "hi"
+                                  else "Here is a Digi Yatra Foundation tutorial on that topic.", status="answered")
+                return resp.model_copy(update=update)
             return resp
         v = videos[0]
         url = v.urls[0]
@@ -484,7 +496,7 @@ class ChatService:
                 resp = await self._handle(req)
                 # Sourced, but no model produced it (flight list, closed trial, dated airport count).
                 model_free = resp.model is None and bool(resp.sources)
-            resp = self._recommend_video(req, a, resp)
+            resp = self._recommend_video(req, a, resp, prev_user)
             if a.pii_types:
                 # Tell the browser what may be persisted: the server-side redaction, never the raw text.
                 resp = resp.model_copy(update={"pii_redacted": True, "redacted_message": a.redacted_text[:1000]})
@@ -509,8 +521,9 @@ class ChatService:
                                         int((time.perf_counter() - started) * 1000))
             except Exception as exc:  # noqa: BLE001 - accounting must not break responses
                 log.warning("model-free metric failed error=%s", type(exc).__name__)
-        used_tiers = ",".join(str(t) for t in sorted({s.source_tier for s in resp.sources})) or None
-        await self._record(req, resp.message_id, asked_at, classify_text, resp.status, len(resp.sources),
+        evidence_sources = [s for s in resp.sources if s.source_type != "curated_video"]
+        used_tiers = ",".join(str(t) for t in sorted({s.source_tier for s in evidence_sources})) or None
+        await self._record(req, resp.message_id, asked_at, classify_text, resp.status, len(evidence_sources),
                            bool(a.pii_types), started, used_tiers)
         return resp
 
