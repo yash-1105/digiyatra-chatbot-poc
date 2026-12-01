@@ -1,8 +1,35 @@
-# Final integration and deployment readiness (Tasks 1–3)
+# Final integration and deployment readiness (Tasks 1–4)
 
-Verified 2026-11-30 on `feature/official-source-sync`. **Nothing was merged, deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
+Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). Task 4 was verified on 2026-12-01 on `feature/priority-knowledge-retrieval` (§0). **Task 4 hasn't been merged. Nothing was deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
 
-## 1. Defects found and fixed in this review
+## 0. Task 4: primary FAQ and source priority (2026-12-01)
+
+Full details, approval steps and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md`.
+
+- **Source order for each part of a question:** 1) the office-supplied international trial FAQ, 2) verified and published official records, 3) the original corpus. A source counts only if it covers that part. Newer verified official information replaces only the claims it covers. Replaced legacy statements are never used as current facts.
+- **Approval is pending.** The FAQ is marked `local_test`, so production refuses it and the packaging script leaves it out. Only `approve-source`, run with a real approver's name and the exact file hash, can change this.
+
+| Release | Chunks | `corpus_sha256` | `withheld_pending_approval` |
+|---|---|---|---|
+| **Before FAQ approval** | 119 | `adff17c04192…` (same as production now) | Names the FAQ |
+| **After FAQ approval** | 176 (119 original + 57 primary) | `c66686c9b72f…` | Empty |
+
+  Check both inventories against the right row. Any other result means **stop**. Below, "the expected corpus" means that row.
+- **New migration:** `0008_evidence_tiers` adds one nullable analytics column. **Any older image needs the §8 stamp before it can start.**
+- **Trial dates:** from 1 January 2027 (Indian date), the trial is never presented as current. No deployment or job is needed.
+- **Unchanged:** provider settings, sync schedules, production flags, caches (still off) and YouTube (still off).
+
+| Task 4 check | Result |
+|---|---|
+| Backend, offline / PostgreSQL 16.2 | **1,035 passed**, 7 skipped (PostgreSQL only) / **320 passed** |
+| FAQ retrieval: original, paraphrase, Hindi, Hinglish | 37/37 each |
+| Route rows | 15/15, with wrong details rejected for every listed flight |
+| Expanded evaluation, **mocked** | 825/828, 0 critical failures; the 3 misses are explained in the report |
+| Browser tests, **mocked** | 27/27 |
+| Migration drill: 0004 and 0007 code against 0008 | 16/16 steps |
+| Live model answers, Docker build | **Not tested** |
+
+## 1. Defects found and fixed in this review (Tasks 1–3)
 
 Each was reproduced by a failing test before the fix.
 
@@ -19,9 +46,11 @@ Each was reproduced by a failing test before the fix.
 | Video descriptions were not screened | Injection text or usage statistics could be stored | Statistics stripped; descriptions with injection text dropped |
 | The API key was sent in the URL and missing from the log redactor | No leak found (`httpx` is held at WARNING), but URLs are easily exposed | `X-Goog-Api-Key` header, never forwarded on redirects; key added to the redactor |
 
-**Runbook defect (not a code change): rolling back the image alone causes an outage.** Once the new migrations are applied (now up to 0007), the previous image exits at start-up with `Can't locate revision identified by '0007_youtube_retention'`. This was reproduced on SQLite and PostgreSQL. Use §8.
+**Runbook defect (not a code change): rolling back the image alone causes an outage.** Once the new migrations are applied (now up to 0008), an older image exits at start-up with `Can't locate revision identified by '0008_evidence_tiers'`. This was reproduced on SQLite and PostgreSQL. Use §8.
 
-## 2. Test results (2026-11-30, after the fixes)
+## 2. Test results for Tasks 1–3 (2026-11-30, after the fixes)
+
+These are the earlier results. See §0 for Task 4.
 
 | Check | Result |
 |---|---|
@@ -163,11 +192,11 @@ Don't change the Postgres service, domains, other variables, billing or spending
 
 ## 6. Merge, package and access status
 
-- **Merge:** `main` (`7353a9d`) is an ancestor of the feature branch, so the merge is a fast-forward with no conflicts. Migrations 0001–0007 are in one chain.
+- **Merge:** `main` (`a81332e`) is an ancestor of `feature/priority-knowledge-retrieval`, so the merge is a fast-forward with no conflicts. Migrations 0001–0008 are in one chain.
 - **Private files and secrets:** path and secret-pattern scans of every branch commit were clean. The only `.env` files tracked are the `.env.example` templates.
 - **Unfinished code:** a marker search (TODO, FIXME, NotImplemented) of the backend app and frontend source found nothing.
 - **Automatic deploys:** GitHub shows no deployments or commit statuses, so there is no sign of any. The token can't list webhooks. **Before merging, check that neither Railway nor Vercel deploys `main` automatically.** A GitHub build of the backend has no private corpus.
-- **Packages:** `scripts/make_railway_context.sh` and the same script with `--job` build the private contexts. Use them only if the inventory shows the commit being released, `backend_worktree_clean: true` and 119 chunks.
+- **Packages:** `scripts/make_railway_context.sh` and the same script with `--job` build the private contexts. Use them only if the inventory shows the commit being released, `backend_worktree_clean: true` and the expected corpus (§0).
 
 **Deployment access: use the MacBook for this release.** Hostinger can keep the files separate, but not the risk:
 - **Railway CLI:** it stores its login in `~/.railway`, and its config source shows no setting to move that folder. Isolation means changing `HOME` for that one process.
@@ -193,10 +222,10 @@ On the MacBook, check the existing logins with `railway whoami` and `vercel whoa
 **1. Merge:**
 ```bash
 git fetch origin && git switch main && git pull --ff-only
-git merge --ff-only origin/feature/official-source-sync
+git merge --ff-only origin/feature/priority-knowledge-retrieval
 git push --dry-run origin main && git push origin main
 ```
-On the MacBook, update the checkout the same way, add the private `knowledge/deploy/` files and set up `backend/.venv`. Run the tests, then build both contexts. Check both inventories and compare the corpus hash with Hostinger's (`adff17c04192…`).
+On the MacBook, update the checkout the same way, add the private files listed in the Task 4 report (§6) and set up `backend/.venv`. If the FAQ is approved, record that first. Then run `reindex` and the tests, build both contexts, and check both inventories against §0.
 
 **2. Deploy the backend** with `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED=false` and `FAQ_CACHE_ENABLED=false`. Leave other variables alone.
 ```bash
@@ -204,9 +233,9 @@ railway up .cache/railway-context --path-as-root --no-gitignore --project <proje
 ```
 This is also the first real Docker build. If the build fails, the database is untouched.
 
-**3. Migrations:** `start.sh` applies 0005, 0006 and 0007 before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
+**3. Migrations:** `start.sh` applies 0005–0008 (if production is still on 0004) before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
 
-**4. Existing knowledge:** confirm 119 corpus chunks, plus admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
+**4. Existing knowledge:** confirm the expected corpus (§0): 119 chunks before FAQ approval, 176 after. Also check admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
 
 **5. Reviewed supplemental knowledge:** there is **nothing human-reviewed to import yet**. The local database's 15 `verified` records were auto-approved by a development-only setting and don't name a reviewer.
 - **Correction:** an earlier version of this document said a plain import would carry them over as verified. That was wrong: `sync-import-bundle` changes any approval without a named reviewer to `pending_review`. Seven of the 15 are YouTube videos, which are no longer exported.
@@ -241,7 +270,7 @@ umask 077; python -m app.cli sync-review-report --out /tmp/review
 python -m app.cli sync-review-apply /tmp/review/<pack>.decisions.json --reviewer "<name>"
 python -m app.cli sync-publish && python -m app.cli ops-report
 ```
-Copy the pack and the edited decision sheet out privately **before** any restart, because `/tmp` is temporary. Once a publication exists, set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=true` on the backend. Check 119 corpus chunks plus the published records. Keep auto-publish off.
+Copy the pack and the edited decision sheet out privately **before** any restart, because `/tmp` is temporary. Once a publication exists, set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=true` on the backend. Check the expected corpus (§0) plus the published records. Keep auto-publish off.
 
 **11. Live models:** the owner sets the spending caps. Run this on the MacBook, reading the secret at a hidden prompt:
 ```bash
@@ -268,23 +297,29 @@ These chats count in production analytics, so keep them few. Run the expiry and 
 | Failure | Action |
 |---|---|
 | Build failed, or the database is still on 0004 | Leave or redeploy the previous version. No database change is needed |
-| **The database is on 0007 and the old backend is needed** | Use the procedure below **before** starting or restarting the old image |
+| **The database is on 0008 and an older backend is needed** | Use the procedure below **before** starting or restarting the old image |
 | Bad published knowledge | `python -m app.cli sync-rollback`, or set `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false` |
 | Sync problem | Remove the cron schedule, set `OFFICIAL_SOURCE_LOOKUP_ENABLED=false` on `knowledge-sync`, and stop any active run. Serving continues from the last publication |
 | Frontend problem | Promote the previous Vercel deployment. The backend can stay on the new version |
 | Database damage | Stop writes and get owner approval. Restoring the Railway backup **loses later data**. It creates a new volume and leaves the old one unmounted |
 
-**Old backend after migration 0007 (keeps all data except YouTube API metadata):**
+**Older backend after migration 0008 (keeps all data except YouTube API metadata):**
+
+Use the version the **older image** expects. Check it in that commit's `backend/migrations/versions`:
+- `0004_supplemental_knowledge` for the production version before Tasks 1–4
+- `0007_youtube_retention` for `a81332e` (Tasks 1–3). That version enforces YouTube retention itself, so skip `--delete-all` in step 2
+
+The drill tested both versions. Step 2 uses 0004 as its example. The new column is nullable, so older code can still write to the table.
 1. Pause the cron schedule and make sure no sync is running, because `sync.sh` also runs migrations. Take a backup. Prefer turning off flags or fixing forward if the new backend is healthy.
 2. In the **new** release's environment (`/app/backend`, or the matching MacBook checkout connected privately to production), run `python -m app.cli youtube-retention --delete-all` **first**. The old release can't enforce the 30-day limit. Check that `api_derived_records` is 0 and delete any backup from step 1 in time (§3.1). Then run `python -m alembic stamp 0004_supplemental_knowledge`. This changes only the version marker. Don't run `downgrade`, which drops tables. Don't restart the new image now: it would try to create tables that already exist, and fail.
 3. Roll back straight away to the recorded Railway deployment. This restores its image **and custom variables**. Retention of removed images depends on the plan: 72 hours on Hobby, 120 hours on Pro. If the image is gone, rebuild the recorded production commit with its matching private corpus. Don't assume that commit is the old `main`. Check health, then variables.
-4. Before any new release, pause the old service's restarts and deploys. From the new release's code, run `python -m alembic stamp 0007_youtube_retention`, then deploy the new version straight away. The old image can't restart after this stamp. If a newer release adds migrations, still stamp 0007 first, so that its start-up applies only the later ones.
+4. Before any new release, pause the old service's restarts and deploys. From the new release's code, run `python -m alembic stamp 0008_evidence_tiers`, then deploy the new version straight away. The old image can't restart after this stamp. If a newer release adds migrations, still stamp 0008 first, so that its start-up applies only the later ones.
 
 **Keep access to a working environment for the new release's code** in case its container won't start. Without one, the stamp can't be run.
 
 ## 9. Pending content (does not block deployment preparation)
 
 - **Local review queue:** **122** records (118 website and document records, 4 social posts). Nothing was approved in this review. Production will build its own queue. Sign-off of the original manifest is also pending.
-- **Office FAQ:** if it is a complete, approved **document**, add it through the private `knowledge/raw` → manifest → `ingest` route. That changes the corpus hash and the 119-chunk count, so it needs content-owner approval, new tests and a backend deploy. Website captures of allow-listed Foundation pages use `sync-import` and always need review. No architecture change is expected for formats the pipeline already reads (Markdown, DOCX, CSV); convert and check other formats first.
+- **Office FAQ:** received and ingested in Task 4, **approval pending** (§0). A future version needs its own file hash, review, approval and backend deploy. Scraping never overwrites it. Website captures of allow-listed Foundation pages use `sync-import` and always need review. No architecture change is expected for formats the pipeline already reads (Markdown, DOCX, CSV); convert and check other formats first.
 - **Transcripts (VTT/SRT)** use `sync-import-transcript`. **Official X and LinkedIn exports** use `sync-import-social`. Both exist now, and consequential content needs review. Instagram and Facebook imports stay refused until an official account is verified.
 - **Foundation website:** still blocked for automated collection (HTTP 403 when last checked on 2026-11-25). No workaround was attempted.
