@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 import pytest
 
@@ -18,6 +19,7 @@ from app.rag.tiers import analyse
 from ingestion.corpus import load_corpus
 from tests.conftest import DEPLOY, HAS_RAW, MANIFEST, RAW
 
+AIRPORT_ENTRY = re.compile(r"(?m)^\d+\.\s*\([A-Z]{3}\)")
 CASES_FILE = PROJECT_DIR / "knowledge" / "evaluation" / "primary_faq_cases.json"
 SOURCE_ID = "intl-trial-faq"
 SOURCE_SHA256 = "100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab"
@@ -93,7 +95,9 @@ def test_every_faq_is_retrieved_in_every_wording(retriever, case, variant):
     # Named trial questions need nothing but the primary document.
     if all(f.scope == "trial" for f in analyse(question)):
         assert {h.tier for h in hits} == {1}
-        assert len(hits) <= 2 * len(analyse(question)) + 1  # an uncertain match also gets the document summary
+        # A covered question gets nothing extra. An uncertain one may get more, up to the limit.
+        covered = all(f.status == "covered" for f in retriever.plan(question).facets)
+        assert len(hits) <= (2 * len(analyse(question)) + 1 if covered else 5)
 
 
 FOLLOW_UPS = [c for c in CASES["faqs"] if "follow_up" in c]
@@ -511,12 +515,23 @@ def test_travel_dates_without_a_year_are_compared_with_the_trial_window(retrieve
         assert not mentions_after(q, ends), q
 
 
-def test_a_verified_airport_count_replaces_every_part_of_the_old_airport_answer(tmp_path):
+def test_review_decisions_keep_the_old_airport_list_for_the_archive_only(full_retriever):
+    if not (DEPLOY / "eligibility.json").exists():
+        pytest.skip("private review decisions not present")
+    for question in ("Which airports currently support Digi Yatra?", "Digi Yatra kitne airports par hai?"):
+        assert not any(full_retriever.is_old_airport_answer(h.chunk_id) for h in full_retriever.search(question, 10))
+    archive = full_retriever.search("Which airports support Digi Yatra?", 3, archive=True)
+    assert any(h.source_file == "available_airports.md" and len(AIRPORT_ENTRY.findall(h.text)) == 24 for h in archive)
+
+
+def test_a_verified_airport_count_replaces_every_part_of_the_old_airport_answer(tmp_path, monkeypatch):
     """The old answer is stored in several passages. Blocking only the list let search rebuild it from the rest."""
+    import ingestion.corpus as corpus
     from app.rag.embeddings import LexicalEmbedder
     from app.rag.retriever import Retriever
     from app.rag.store import KnowledgeIndex
 
+    monkeypatch.setattr(corpus, "load_eligibility", lambda folder: ({}, None))  # must also hold without review decisions
     chunks = load_corpus(DEPLOY, production=True)[0]
     count = {
         "chunk_id": "official-count", "record_id": "official-count", "source_file": "official:synthetic", "doc_title": "Notice",

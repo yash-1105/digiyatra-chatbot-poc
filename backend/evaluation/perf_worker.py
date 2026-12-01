@@ -38,6 +38,12 @@ def rows_for(job: dict) -> list[dict]:
         pass
     else:
         attach_phrases(rows, load_phrases(Path(job["corpus"]).parent)[0])
+    try:  # review decisions, exactly as load_corpus() applies them
+        from ingestion.corpus import apply_eligibility, load_eligibility
+    except ImportError:
+        pass
+    else:
+        apply_eligibility(rows, load_eligibility(Path(job["corpus"]).parent)[0])
     if not job["primary"]:
         rows = [r for r in rows if r.get("source_tier") != 1]
     return rows + job["official"]

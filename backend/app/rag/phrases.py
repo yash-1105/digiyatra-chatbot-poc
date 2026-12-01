@@ -87,6 +87,12 @@ class PhraseIndex:
         return {key: float(v) for key, v in zip(self.keys, best)}
 
 
+def video_link_only(text: str) -> bool:
+    """A passage that is nothing but a video link states no fact. Videos are suggested by their verified title
+    instead, so similar wording must never turn such a link into evidence."""
+    return "youtu" in text and len(re.sub(r"https?://\S+|[\W\d_]+", " ", text).split()) < 3
+
+
 def own_phrases(chunk: dict) -> list[str]:
     """What a passage without written phrases can be found by: its question, heading and own sentences."""
     body = re.sub(r"^Q:.*?\nA:\s*", "", chunk["text"], flags=re.S)

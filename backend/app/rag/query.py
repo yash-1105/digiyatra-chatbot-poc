@@ -192,6 +192,8 @@ def intent_match(intent: str | None, chunk: dict) -> float:
     if intent == "airport_catalog":
         if re.search(r"(?m)^\d+\.\s*\([A-Z]{3}\)", chunk["text"]):
             return 1.0 if "currently support" in text and "planned" not in text else 0.0
+        if "view all current digi yatra airports" in text:
+            return 0.95  # the link to the official, current list
         return 0.65 if "currently support" in text and "planned" not in text else 0.0
     if intent == "airport_planned":
         return float("planned" in text and "airports" in text)

@@ -56,11 +56,18 @@ entries = json.loads(path.read_text())["entries"]
 assert entries and all(hashes.get(k) == v["hash"] for k, v in entries.items()), "phrases belong to other passages"
 searchable = [r for r in rows if r["record_type"] != "route_row"]
 assert len(searchable) - len(entries) <= 3, "too many passages without search phrases"
+# Review decisions keep outdated claims out of current answers. A release without them would bring those
+# claims back, so they are required. Like the phrases, they must be transferred privately.
+path = pathlib.Path(sys.argv[1]) / "knowledge/deploy/eligibility.json"
+assert path.exists(), "knowledge/deploy/eligibility.json is missing: transfer it privately, then package again"
+chunks = {r["chunk_id"]: r for r in rows}
+decisions = json.loads(path.read_text())["entries"]
+assert decisions and all(k in chunks and chunks[k]["content_hash"] == v["hash"] for k, v in decisions.items()), "decisions belong to other passages"
 EOF
 find "$OUT" \( -name __pycache__ -o -name '*.pyc' -o -name '.env*' -o -name '*.db' -o -name '*.log' \) -prune -exec rm -rf {} +
 
 # Audit: nothing outside the allow-list may be present.
-BAD=$(cd "$OUT" && find . -type f | grep -vE '^\./(railway\.toml|\.dockerignore|backend/(Dockerfile|requirements\.lock|alembic\.ini|scripts/(start|sync)\.sh|(migrations|ingestion|app)/.*)|knowledge/deploy/(chunks\.jsonl|corpus\.json|phrases\.json))$' || true)
+BAD=$(cd "$OUT" && find . -type f | grep -vE '^\./(railway\.toml|\.dockerignore|backend/(Dockerfile|requirements\.lock|alembic\.ini|scripts/(start|sync)\.sh|(migrations|ingestion|app)/.*)|knowledge/deploy/(chunks\.jsonl|corpus\.json|phrases\.json|eligibility\.json))$' || true)
 if [ -n "$BAD" ]; then echo "ABORT: unexpected files in context:"; echo "$BAD"; rm -rf "$OUT"; exit 1; fi
 if grep -rIlE 'sk_[A-Za-z0-9]{6,}_[A-Za-z0-9]{12,}' "$OUT" >/dev/null 2>&1; then echo "ABORT: key-like string found"; rm -rf "$OUT"; exit 1; fi
 
@@ -77,6 +84,7 @@ inv.write_text(json.dumps({
     "chunks_by_tier": meta["chunks_by_tier"],
     "withheld_pending_approval": json.loads(pathlib.Path("knowledge/deploy/corpus.json").read_text())["approval"].get("local_test_documents", []),
     "phrases_sha256": json.loads((out / "knowledge/deploy/phrases.json").read_text())["phrases_sha256"],
+    "eligibility_sha256": json.loads((out / "knowledge/deploy/eligibility.json").read_text())["eligibility_sha256"],
     "corpus_sha256": meta["corpus_sha256"], "chunk_count": meta["chunk_count"], "document_count": meta["document_count"],
     "file_count": len(files), "files": files}, indent=1) + "\n")
 print(f"{out}: {len(files)} files, corpus {meta['corpus_sha256'][:12]}… ({meta['chunk_count']} chunks), commit {commit[:7]}, clean={not dirty}")

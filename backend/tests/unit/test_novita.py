@@ -12,7 +12,7 @@ from app.clients.base import ProviderError
 from app.clients.novita import NovitaChatClient
 from app.services.knowledge import SOURCES, Knowledge
 from app.services.usage import usage_values
-from tests.conftest import FakeSarvam
+from tests.conftest import REVIEWED, FakeSarvam
 from tests.unit.test_knowledge_enrichment import source_html
 
 MODEL = "qwen/qwen3.8-flash"
@@ -276,7 +276,9 @@ def test_bilingual_and_hinglish_corpus_preserves_shared_rules_outside_scoped_imp
                 if case == "all_airports" and locale == "en":
                     assert compare
                     prompt = compare[0][-1]["content"]
-                    assert len(re.findall(r"(?m)^\d+\.\s*\([A-Z]{3}\)", prompt)) == 24
+                    # With review decisions, every provider gets the official page instead of the old names.
+                    assert len(re.findall(r"(?m)^\d+\.\s*\([A-Z]{3}\)", prompt)) == (0 if REVIEWED else 24)
+                    assert "digi-yatra-implementation-current/" in prompt
 
 
 @pytest.mark.parametrize(("locale", "question", "answer", "concepts"), [

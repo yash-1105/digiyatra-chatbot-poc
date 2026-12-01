@@ -87,12 +87,21 @@ def pipeline(tmp_path_factory):
     return run_pipeline(RAW, out, MANIFEST, write=True), out
 
 
+# The release keeps outdated original claims out of current answers (private review decisions).
+REVIEWED = (DEPLOY / "eligibility.json").exists()
+
+
 @pytest.fixture(scope="session")
 def chunks(request) -> list[dict]:
-    """Approved chunks: from a fresh ingestion of knowledge/raw when available, else the deploy corpus."""
+    """Approved chunks: from a fresh ingestion of knowledge/raw when available, else the deploy corpus.
+    Either way with the release's private search phrases and review decisions, exactly as production loads them."""
+    from ingestion.corpus import apply_eligibility, attach_phrases, load_corpus, load_eligibility, load_phrases
+
     if HAS_RAW:
-        return [c.to_dict() for c in request.getfixturevalue("pipeline")[0].chunks]
-    from ingestion.corpus import load_corpus
+        rows = [c.to_dict() for c in request.getfixturevalue("pipeline")[0].chunks]
+        attach_phrases(rows, load_phrases(DEPLOY)[0])
+        apply_eligibility(rows, load_eligibility(DEPLOY)[0])
+        return rows
 
     return load_corpus(DEPLOY)[0]
 

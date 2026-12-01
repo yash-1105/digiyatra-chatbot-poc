@@ -178,7 +178,7 @@ def test_the_count_keeps_the_first_place_of_the_old_answer(chat):
     base = next(iter(found.values()))
     part = [replace(base, chunk_id=i, text=t, question=OLD, score=0.9) for i, t in (("c1", "Old part one."), ("c2", "Old part two."))]
     other = replace(base, chunk_id="c5", text="Open the app and scan the code at the airport gate.", question=None, score=0.8)
-    retriever.lower = lambda *args, **kwargs: [part[0], other, part[1]]
+    retriever.lower = retriever.complete = lambda *args, **kwargs: [part[0], other, part[1]]  # the final candidates
     send(client, "Digi Yatra airport gate: what do I scan, and is there a smoking room?")
     turn = fake.requests[0]["messages"][-1]["content"]
     evidence = turn[turn.find("<evidence>"):turn.find("</evidence>")]

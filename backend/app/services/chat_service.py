@@ -18,8 +18,8 @@ from app.db.session import utcnow
 from app.rag import credentials
 from app.rag.multilingual import concepts
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, connectivity_claim, normalize_query, pricing_claim, query_intent
-from app.rag.retriever import Plan, RetrievedChunk, Retriever
-from app.rag.tiers import COVERED, PHRASE_RELATED, asks_extension, mentions_after, only_about_airport_coverage
+from app.rag.retriever import Plan, RetrievedChunk, Retriever, video_concepts
+from app.rag.tiers import COVERED, PHRASE_ON_TOPIC, asks_extension, mentions_after, only_about_airport_coverage
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 from app.security.grounding import ground_answer
 from app.security.guardrails import DOMAIN_TERMS, assess_input, check_output, pii_notice
@@ -355,8 +355,11 @@ class ChatService:
             if not videos and explicit:
                 # "Can you show me a video?" after "How do I register?": resolve the subject from the
                 # user's own recent questions (never from assistant text).
-                previous = [t.content for t in self._history(req) if t.role == "user"][-3:]
-                for prior in reversed(previous):
+                # An answered question is already in the history: it must not push out an earlier one.
+                asked = [t.content for t in self._history(req) if t.role == "user"]
+                if asked and asked[-1] == a.redacted_text:
+                    asked.pop()
+                for prior in reversed(asked[-3:]):
                     if videos := self.d.retriever.related_videos(f"{prior} {req.message}", 1):
                         break
         except Exception as exc:  # noqa: BLE001 - recommendations are optional
@@ -725,32 +728,36 @@ class ChatService:
                 pinned = {hit.chunk_id for hit in preferred}
                 return (preferred + [hit for hit in ordinary_search(query, top_k) if hit.chunk_id not in pinned])[:top_k]
         parts = len(plan.facets)
+        # Adaptive selection already left out what isn't needed, so its limit is only an upper bound.
+        adaptive = self.d.retriever.adaptive
+        limit = s.evidence_max_passages if adaptive else s.context_top_k
+        wanted = max(s.retrieval_top_k, limit) if adaptive else s.retrieval_top_k
         if tiered:
-            candidates = self.d.retriever.complete(plan, await self._supplements(plan), max(s.retrieval_top_k, 2 * parts))
+            candidates = self.d.retriever.complete(plan, await self._supplements(plan), max(wanted, 2 * parts, 10 if adaptive else 0))
             if retrieval_retry:  # the first evidence was not enough: continue down the tiers
                 have = {c.chunk_id for c in candidates}
-                candidates += [c for c in self.d.retriever.lower(lookup, s.context_top_k, facet=plan.facets[0])
+                candidates += [c for c in self.d.retriever.lower(lookup, limit, facet=plan.facets[0])
                                if c.chunk_id not in have]
             hits = select_context(candidates, s.rag_expanded_context_token_budget if len(plan.facets) > 1 or retrieval_retry
-                                  else s.context_token_budget, max(s.context_top_k + any(f.status != "covered" or len(h) > 1 for f, h in zip(
+                                  else s.context_token_budget, max(limit + any(f.status != "covered" or len(h) > 1 for f, h in zip(
                                       plan.facets, plan.hits.values())), len(plan.facets)) + retrieval_retry)
         elif trial:
             candidates = hits = [supplemental]
         elif s.rag_context_optimization_enabled:
             expand = retrieval_retry or intent in {"airport_catalog", "airport_planned"}
-            requested = max(s.retrieval_top_k, s.rag_expanded_top_k) if expand else s.retrieval_top_k
+            requested = max(wanted, s.rag_expanded_top_k) if expand else wanted
             candidates = search(retrieval_query, requested)
             budget = s.rag_expanded_context_token_budget if expand else s.context_token_budget
             fixed = sum(estimate_tokens(t.content) + 10 for t in bounded_history)
             fixed += estimate_tokens(SYSTEM_PROMPT + summary + build_user_turn(question, "", compact=True)) + 240
-            top_k = requested if expand else s.context_top_k
+            top_k = requested if expand else limit
             hits = optimized_context(candidates, retrieval_query, min(budget, s.prompt_token_budget - fixed),
                                      top_k, self.d.conflict_guidance)
         else:
-            candidates = search(retrieval_query, s.retrieval_top_k)
-            hits = select_context(candidates, s.context_token_budget, s.context_top_k)
+            candidates = search(retrieval_query, wanted)
+            hits = select_context(candidates, s.context_token_budget, limit)
         if supplemental and not trial and topic_key != AIRPORT_TOPIC:
-            hits = select_context([supplemental, *hits], s.context_token_budget, s.context_top_k)
+            hits = select_context([supplemental, *hits], s.context_token_budget, limit)
         if (self.d.knowledge and any(self.d.retriever.is_old_airport_answer(h.chunk_id) for h in hits)
                 and not historical_airport_catalog(lookup)):
             # The reviewed airport count is not part of the search index. While it applies, the old airport
@@ -801,7 +808,9 @@ class ChatService:
             return await insufficient("unsupported_named_subject", top)
         on_topic = a.domain_related or tiered or bool(DOMAIN_TERMS.search(normalized))
         similar = max((f.similar.get(h.chunk_id, 0.0) for f in plan.facets for h in hits), default=0.0)
-        if not hits or (not on_topic and not query_intent(retrieval_query) and top < 0.35 and similar < PHRASE_RELATED):
+        if VIDEO_REQUEST.search(normalized) and not video_concepts(normalized):
+            similar = 0.0  # "Can you show me a video?" names no subject, so similar wording must not choose one
+        if not hits or (not on_topic and not query_intent(retrieval_query) and top < 0.35 and similar < PHRASE_ON_TOPIC):
             status = "insufficient_evidence" if on_topic else "out_of_scope"
             msg = MSG_INSUFFICIENT if on_topic else MSG_OUT_OF_SCOPE
             if a.action_request:

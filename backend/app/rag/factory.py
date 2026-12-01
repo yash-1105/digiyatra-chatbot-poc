@@ -58,4 +58,5 @@ def build_retriever(settings: Settings, index: KnowledgeIndex | None = None) -> 
         vector_weight=settings.retrieval_vector_weight,
         min_score=settings.retrieval_min_score,
         max_per_source=settings.retrieval_max_per_source,
+        adaptive=settings.evidence_selection == "adaptive",
     )

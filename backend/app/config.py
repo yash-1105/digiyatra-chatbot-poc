@@ -89,6 +89,10 @@ class Settings(BaseSettings):
                                  max_length=160)
     context_token_budget: int = Field(default=1800, ge=256, le=12000)
     context_top_k: int = Field(default=3, ge=1, le=10)
+    # "adaptive" sends the passages a question needs, up to EVIDENCE_MAX_PASSAGES and the token budgets.
+    # "fixed" goes back to the earlier selection, limited by CONTEXT_TOP_K.
+    evidence_selection: Literal["adaptive", "fixed"] = "adaptive"
+    evidence_max_passages: int = Field(default=6, ge=3, le=10)
     prompt_token_budget: int = Field(default=6000, ge=512, le=16000)
     history_token_budget: int = Field(default=600, ge=64, le=2000)
     rag_expanded_context_token_budget: int = Field(default=3000, ge=256, le=12000)

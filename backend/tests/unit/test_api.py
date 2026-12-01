@@ -8,7 +8,7 @@ import logging
 import httpx
 import pytest
 
-from tests.conftest import FAKE_KEY, FakeSarvam
+from tests.conftest import FAKE_KEY, REVIEWED, FakeSarvam
 
 CID = "conv-test-0001"
 
@@ -39,7 +39,7 @@ def test_grounded_answer_with_verifiable_sources(app_factory, fake_sarvam):
 
 def test_only_cited_sources_are_returned(app_factory):
     fake = FakeSarvam(lambda body: FakeSarvam.ok("Only the second item is relevant. [S2]"))
-    body = ask(app_factory(fake), "How do I delete my Digi Yatra account?").json()
+    body = ask(app_factory(fake), "The app is crashing and my boarding pass upload is failing").json()
     assert body["status"] == "answered" and len(body["sources"]) == 1
     assert body["sources"][0]["source_file"] == FakeSarvam.evidence_files(fake.requests[0])[1]
     assert "[1]" in body["answer"]
@@ -105,9 +105,14 @@ def test_conflicting_sources_are_flagged_to_the_model(app_factory, fake_sarvam):
 def test_documented_airports_are_answerable_without_claiming_live_verification(app_factory, fake_sarvam):
     body = ask(app_factory(fake_sarvam), "Which airports currently support Digi Yatra?").json()
     assert body["answer_mode"] == "knowledge" and body["sources"]
-    assert "undated" in body["answer"] and "not live" in body["answer"]
-    assert "digi-yatra-implementation-current/" in body["answer"]
+    assert any("digi-yatra-implementation-current/" in t for t in (body["answer"], *(s["snippet"] for s in body["sources"])))
     assert len(fake_sarvam.requests) == 1
+    if REVIEWED:  # the official page, never the old names or total
+        turn = fake_sarvam.requests[0]["messages"][-1]["content"]
+        for text in (body["answer"], turn[turn.find("<evidence>"):]):
+            assert "24 airports" not in text and "(VNS)" not in text
+    else:
+        assert "undated" in body["answer"] and "not live" in body["answer"]
 
 
 # ------------------------------------------------------------------ guardrails

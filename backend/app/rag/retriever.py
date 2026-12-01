@@ -10,11 +10,13 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
+import numpy as np
+
 from app.db.session import utcnow
-from app.rag import clock, credentials, tiers
+from app.rag import clock, credentials, evidence, tiers
 from app.rag.embeddings import Embedder, features, tokenize
 from app.rag.multilingual import HINGLISH, TERMS
-from app.rag.phrases import PhraseIndex, own_phrases
+from app.rag.phrases import PhraseIndex, own_phrases, video_link_only
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
 from app.rag.spelling import Spelling
 from app.rag.store import LEGACY, OFFICIAL, PRIMARY, KnowledgeIndex, tier_of
@@ -233,7 +235,9 @@ class Retriever:
         vector_weight: float = 0.45,
         min_score: float = 0.15,
         max_per_source: int = 2,
+        adaptive: bool = True,
     ) -> None:
+        self.adaptive = adaptive  # EVIDENCE_SELECTION=adaptive; False keeps the earlier fixed selection
         self.index = index
         self.embedder = embedder
         self.candidates = candidates
@@ -260,8 +264,9 @@ class Retriever:
         self._tokens = [tokenize(normalize_query(re.sub(r"https?://\S+", " ", c["embed_text"]))) for c in self._chunks]
         self._bm25 = BM25(self._tokens)
         self._phrases = PhraseIndex(
-            [(c["chunk_id"], json.loads(c.get("search_phrases") or "[]") or own_phrases(c)) for c in everything
-             if c["record_type"] not in ("route_row", "video", "account_profile")],
+            [(c["chunk_id"], [*json.loads(c.get("search_phrases") or "[]"), *([c["question"]] if c.get("question") else [])]
+              if c.get("search_phrases") else own_phrases(c)) for c in everything
+             if c["record_type"] not in ("route_row", "video", "account_profile") and not video_link_only(c["text"])],
             lambda text: [w for w in tokenize(normalize_query(text)) if w not in ("digi", "yatra")])
         self._count = len(everything)
         self._has_official = any(tier_of(c) == OFFICIAL and c.get("record_type") not in ("video", "account_profile")
@@ -281,6 +286,9 @@ class Retriever:
         # The primary document states today's domestic credentials, which replaces "other IDs may come later".
         if self.primary and any(tiers.DOMESTIC_RULE.search(c["text"]) for c in self.primary.records):
             self._superseded.add("credential_options")
+        rows = [c for c in self._chunks if c["record_type"] not in ("video", "account_profile")]
+        self._pool = evidence.LexicalPool(rows + (self.primary.records if self.primary else []),
+                                          self.embedder, BM25) if self.adaptive and rows else None
         self._legacy_claims = {c["chunk_id"]: claims for c in self._chunks
                                if tier_of(c) == LEGACY and (claims := tiers.legacy_claims(c))}
         # One answer may be stored in several passages, and search puts them back together. A replaced claim in one
@@ -433,7 +441,8 @@ class Retriever:
                   if self._applies(facet, m)]
         # At least one subject word must agree too: familiar wording around an unknown subject ("lounge") is not enough.
         similar = max((m for m in ranked if facet.scope == "trial" and m.matched), key=lambda m: (m.phrase, m.chunk["chunk_id"]), default=None)
-        if similar and similar.phrase < tiers.PHRASE_RELATED:
+        # A record that doesn't address a known subject of the question ("visa FEE") needs a closer match.
+        if similar and similar.phrase < (tiers.PHRASE_ON_TOPIC if similar.missing else tiers.PHRASE_RELATED):
             similar = None
         by_words = [m for m in ranked if m.coverage >= tiers.RELATED]
         if not (ranked and ranked[0].coverage >= tiers.COVERED):  # no confident word match: use both signals
@@ -545,7 +554,22 @@ class Retriever:
         return hit
 
     def complete(self, plan: Plan, supplements: dict[int, RetrievedChunk], top_k: int) -> list[RetrievedChunk]:
-        """Stages 2 and 3, only for the parts the primary document left open."""
+        """Stages 2 and 3 for the parts the primary document left open, then adaptive evidence selection."""
+        decided = [f.status for f in plan.facets]  # what the deterministic stage decided
+        self._complete_by_rules(plan, supplements)
+        for i, facet in enumerate(plan.facets):
+            text = f"{facet.context} {facet.text}".strip()
+            # A part that the primary document covers is complete: nothing is added, from any tier.
+            if (self._pool is not None and decided[i] not in ("covered", "expired", "superseded")
+                    and not self._keeps_its_evidence(text, facet)):
+                current = plan.hits[i]
+                fixed = i in supplements or bool(current and (current[0].chunk_id.endswith(":domestic") or (
+                    current[0].tier == PRIMARY and current[0].score >= tiers.WORDS_CONFIDENT)))
+                plan.hits[i] = self._select(text, facet, current, evidence.PER_PART, fixed=fixed)
+            facet.tiers = sorted({h.tier for h in plan.hits[i]})
+        return plan.evidence()[:top_k]
+
+    def _complete_by_rules(self, plan: Plan, supplements: dict[int, RetrievedChunk]) -> None:
         for i in plan.open:
             facet = plan.facets[i]
             partial = facet.status == "partial"
@@ -555,20 +579,88 @@ class Retriever:
                 facet.status = "covered"
                 continue
             query = f"{facet.context} {facet.text}".strip()
-            found = self.lower(query, 1 if partial else 2, facet=facet)
+            found = self._lower_by_rules(query, 1 if partial else 2, facet=facet)
             lead = facet.similar.get(plan.hits[i][0].chunk_id, 0.0) if plan.hits[i] else 0.0
-            if partial and found and facet.scope != "trial" and facet.similar.get(found[0].chunk_id, 0.0) >= max(
+            # Only a WEAK primary match gives way. A strong word match stays first, whatever the phrases say.
+            weak = bool(plan.hits[i]) and plan.hits[i][0].score < tiers.WORDS_CONFIDENT
+            if partial and weak and found and facet.scope != "trial" and facet.similar.get(found[0].chunk_id, 0.0) >= max(
                     tiers.PHRASE_STRONG, lead + tiers.PHRASE_MARGIN):
                 plan.hits[i] = [*found, *plan.hits[i]]  # a weak primary match never outranks a clearly better answer
             else:
                 plan.hits[i].extend(found)
             if found:
                 facet.status = "covered"
-        for i, facet in enumerate(plan.facets):
-            facet.tiers = sorted({h.tier for h in plan.hits[i]})
-        return plan.evidence()[:top_k]
+
+    # ------------------------------------------------------------------ adaptive evidence selection
+    def _keeps_its_evidence(self, text: str, facet: tiers.Facet) -> bool:
+        """Precise topics, official accounts and questions about the past keep exactly the evidence of their rule."""
+        intent = query_intent(text)
+        return bool((intent and intent not in BROAD_INTENTS) or facet.historical or FOLLOW_Q.search(normalize_query(text)))
+
+    def _selectable(self, c: dict, facet: tiers.Facet) -> bool:
+        """The deterministic rules first. Similarity never brings back what they exclude."""
+        if (not self._active(c) and not facet.historical) or _lapsed(c) or self._blocked(c, facet):
+            return False
+        if video_link_only(c["text"]):
+            return False
+        if self.is_old_airport_answer(c["chunk_id"]):
+            return False  # never extra evidence, whatever else is asked
+        if tier_of(c) == PRIMARY:
+            assert self.primary is not None
+            if facet.scope == "domestic" and c["scope"] == "trial":
+                return False  # a trial rule never answers a question about domestic journeys
+            if c is self.primary.route_parent and not (facet.route.eligibility and facet.scope == "trial"):
+                return False  # the flight table is only used through exact flight matching
+        return True
+
+    def _select(self, text: str, facet: tiers.Facet, current: list[RetrievedChunk], limit: int, *,
+                fixed: bool) -> list[RetrievedChunk]:
+        """Nothing is stored on the object, so simultaneous requests can't affect each other."""
+        pool = self._pool
+        assert pool is not None
+        # Only the primary document's own rules decide that it is related to a question. Similarity may then
+        # choose among its records, but never brings them into a question that it doesn't address.
+        related = any(h.tier == PRIMARY for h in current)
+        keep = np.array([(related or tier_of(c) != PRIMARY) and self._selectable(c, facet) for c in pool.rows], dtype=bool)
+        if not keep.any():
+            return current
+        words, similar = pool.scores(text, expand_query(text)), self._phrases.scores(text)
+        parent = self.primary.route_parent if self.primary else None
+        base = words + tiers.PHRASE_WEIGHT * np.array([similar.get(i, 0.0) for i in pool.ids])
+        fit = np.array([evidence.journey_fit(c, facet, parent) for c in pool.rows])
+        score = np.full(len(pool.rows), -99.0)
+        score[keep] = evidence.standard(base[keep]) + evidence.METADATA * fit[keep]
+        newer = [c["text"] for c in self.newer_official(facet)]
+        order = [i for i in np.argsort(-score, kind="stable")[:limit * 2] if keep[i] and not (
+            tier_of(pool.rows[i]) == PRIMARY and any(tiers.contradicts(n, pool.rows[i]["text"]) for n in newer))]
+        if order:  # source priority decides between near-equal candidates only
+            near = [i for i in order if score[i] >= score[order[0]] - evidence.TIER_MARGIN]
+            order = sorted(near, key=lambda i: tier_of(pool.rows[i])) + [i for i in order if i not in near]
+            if facet.scope == "neutral":
+                # The question doesn't mention the trial: a trial rule may be its best match, never an extra.
+                order = [i for n, i in enumerate(order) if n == 0 or not (
+                    tier_of(pool.rows[i]) == PRIMARY and pool.rows[i]["scope"] == "trial")]
+        found = []
+        for i in order[:limit]:
+            hit = self._hit(pool.rows[i], float(min(1.0, words[i])))
+            if hit.tier == PRIMARY:
+                hit.extra["historical"] = not self._active(pool.rows[i])
+            found.append(replace(hit, extra=hit.extra | {"best_phrase": True}))
+        scores = {pool.ids[i]: float(score[i]) for i in np.flatnonzero(keep)}
+        merged = evidence.merge(current, found, scores, fixed=fixed, trial=facet.scope == "trial")
+        chosen = frozenset(h.chunk_id for h in current if h.tier == PRIMARY)
+        return evidence.enough(text, merged, scores, pool, chosen)
 
     def lower(self, query: str, top_k: int = 5, *, facet: tiers.Facet | None = None) -> list[RetrievedChunk]:
+        """Tiers 2 and 3 by rule. For one question part, adaptive selection then decides what is sent."""
+        current = self._lower_by_rules(query, top_k, facet=facet)
+        if self._pool is None or facet is None:
+            return current
+        if self._keeps_its_evidence(query, facet):
+            return current[:evidence.PROTECTED_LIMIT]
+        return self._select(query, facet, current, top_k, fixed=False)[:top_k]
+
+    def _lower_by_rules(self, query: str, top_k: int = 5, *, facet: tiers.Facet | None = None) -> list[RetrievedChunk]:
         """Stage 2 (verified official), then stage 3 (original corpus) only if stage 2 is not enough."""
         official = (self.search(query, top_k, tiers_allowed=frozenset({OFFICIAL}), facet=facet)
                     if self._has_official else [])

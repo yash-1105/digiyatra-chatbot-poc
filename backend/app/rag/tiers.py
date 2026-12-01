@@ -23,13 +23,16 @@ from app.rag.multilingual import HINDI_STOP
 from app.rag.query import evidence_tokens, normalize_query
 from app.rag.routes import RouteQuery, RouteTable, parse_route_query
 
-POLICY_VERSION = "2026-12-01-v3"  # part of the cache key: changing priority rules invalidates cached answers
+POLICY_VERSION = "2026-12-02-v4"  # part of the cache key: changing priority rules invalidates cached answers
 PHRASE_WEIGHT = 0.6     # search phrases only rank passages that passed every scope, date and approval check
 WORDS_CONFIDENT = 0.55  # a word match this good is never reordered by search phrases
 PHRASE_MIN = 0.24       # … enough to keep a passage whose words differ from the question's
-PHRASE_RELATED = 0.40   # … and may suggest a related record, which never counts as a complete answer by itself
+PHRASE_RELATED = 0.45   # … and may suggest a related record, which never counts as a complete answer by itself
 PHRASE_STRONG = 0.36    # a passage this similar, and better by PHRASE_MARGIN, overrules a guessed intent
 PHRASE_MARGIN = 0.10
+# Without any domain word, only a close phrase match shows that a question is about Digi Yatra at all.
+# Unrelated questions reach about 0.46 because of their ordinary wording ("How do I change my …").
+PHRASE_ON_TOPIC = 0.50
 PHRASE_LEAD = 0.40      # … and leads over a weak word match only with a difference this large
 MAX_FACETS = 5  # further parts are reported as unanswered, never silently dropped
 
@@ -523,8 +526,10 @@ class PrimaryKnowledge:
         gap = lead.missing & self._vocabulary
         if not gap:
             return []
-        found = [(self._w(gap & head), m) for m in self.rank(facet)
-                 if m.chunk is not lead.chunk and (head := self._heads[self._position[m.chunk["record_id"]]]) & gap]
+        others = [(m, self._position[m.chunk["record_id"]]) for m in self.rank(facet) if m.chunk is not lead.chunk]
+        # A heading about the subject is best. Otherwise, use the answer that states it ("stored CENTRALLY?").
+        found = ([(self._w(gap & self._heads[i]), m) for m, i in others if gap & self._heads[i]]
+                 or [(self._w(gap & self._bodies[i]), m) for m, i in others if gap & self._bodies[i]])
         return [max(found, key=lambda x: (x[0], x[1].score, x[1].chunk["chunk_id"]))[1]] if found else []
 
     def _general(self, facet: Facet) -> list[Match]:

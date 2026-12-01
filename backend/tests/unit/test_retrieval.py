@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.conftest import REVIEWED
+
 # (question, acceptable source files — at least one must appear in the top 5)
 CASES = [
     ("How do I register for Digi Yatra?", {"registration_details.md", "end_to_end_process.md", "general_02_how_it_works.md"}),
@@ -12,9 +14,9 @@ CASES = [
     ("Is Digi Yatra mandatory?", {"general_01_introduction.md"}),
     ("Who operates Digi Yatra?", {"general_01_introduction.md", "linkedin_about_us.md", "privacy_policy.csv"}),
     ("When was Digi Yatra launched?", {"general_01_introduction.md"}),
-    ("Which airports support Digi Yatra?", {"available_airports.md"}),
-    ("Is Digi Yatra available at Chandigarh airport?", {"available_airports.md"}),
-    ("Can I use Digi Yatra for international flights?", {"support_04_general_information.md"}),
+    # With review decisions: the official airport page, not the old list. The domestic-only claim is replaced.
+    ("Which airports support Digi Yatra?", {"about_us.md"} if REVIEWED else {"available_airports.md"}),
+    ("Is Digi Yatra available at Chandigarh airport?", {"about_us.md", "available_airports.md"}),
     ("Can foreign citizens use Digi Yatra?", {"general_04_app_eligibility.md"}),
     ("Where is my data stored?", {"general_03_data_privacy_security.md", "support_02_registration_profile.md"}),
     ("How long does the airport keep my biometric data?", {"airport_data_sharing.md", "general_03_data_privacy_security.md"}),
@@ -89,3 +91,8 @@ def test_citation_lookup_only_resolves_indexed_chunks(retriever):
     hit = retriever.search("Is Digi Yatra mandatory?", 1)[0]
     assert retriever.lookup(hit.chunk_id)["source_file"] == hit.source_file
     assert retriever.lookup("fake-chunk-id") is None
+
+
+def test_the_replaced_domestic_only_claim_is_never_found(retriever):
+    for question in ("Can I use Digi Yatra for international flights?", "Is Digi Yatra only for domestic flights?"):
+        assert not any("only for domestic flights departing" in h.text for h in retriever.search(question, 10))

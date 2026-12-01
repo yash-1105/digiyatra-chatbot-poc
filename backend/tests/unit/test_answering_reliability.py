@@ -69,8 +69,9 @@ def test_new_intents_have_direct_approved_evidence(retriever, case):
 
 
 def test_fragmented_faq_includes_count_names_and_official_link(retriever):
-    hits = retriever.search('Which airports support Digi Yatra?')
-    catalog = hits[0]
+    # The old list is for questions about the past, so it is read from the archive.
+    hits = retriever.search('Which airports support Digi Yatra?', archive=True)
+    catalog = next(h for h in hits if h.source_file == 'available_airports.md')
     assert catalog.source_file == 'available_airports.md'
     assert len(re.findall(r'^\d+\.\s*\([A-Z]{3}\)', catalog.text, re.M)) == 24
     assert len(catalog.extra['source_chunks']) == 3
@@ -152,7 +153,8 @@ def test_second_retrieval_recovers_new_approved_evidence_without_recording_twice
 
 def test_retry_with_unchanged_evidence_avoids_repeating_paid_calls(app_factory, retriever, monkeypatch, caplog):
     hits = retriever.search('Who operates Digi Yatra?')
-    monkeypatch.setattr(retriever, 'retry_search', lambda *_, **__: hits)
+    for search in ('lower', 'retry_search'):  # the retry finds exactly the same passages
+        monkeypatch.setattr(retriever, search, lambda *_, **__: hits)
     fake = FakeSarvam(lambda _: FakeSarvam.ok('INSUFFICIENT_EVIDENCE'))
     with app_factory(fake) as c:
         body = c.post('/api/v1/chat', json=dict(message='Who operates Digi Yatra?', conversation_id='retry-unchanged')).json()
