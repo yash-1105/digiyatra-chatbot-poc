@@ -13,7 +13,7 @@ detailed registration steps, because no available source states them.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from app.rag.multilingual import concepts
@@ -33,7 +33,11 @@ _OTHER_ID = re.compile(r"\b(?:pan(?: card)?|voter(?:'?s)?(?: id| card)?|ration c
 _ANY_ID = re.compile(r"\b(?:which|what|kaunsa|konsa|kaun|any other|other|only)\b.{0,30}\b(?:ids?|identity|credentials?|documents?|proofs?)\b|"
                      r"\b(?:ids?|identity|credentials?|documents?|proofs?)\b.{0,40}\b(?:accept\w*|support\w*|allowed|valid|which|kaunsa|"
                      r"konsa|kaun)\b")
+_ID_NUMBER = re.compile(r"\baadhaar (?:card )?numbers?\b")
+_INSTEAD = re.compile(r"\binstead\b|\brather than\b|\bjagah\b|\bbadle\b|की जगह|के बदले|के बजाय")
 _CHOICE = re.compile(
+    r"\b(?:padeg\w*|padta|chalt\w*|chaleg\w*|jayeg\w*|locked out|dusra|dusri)\b|"
+    r"(?<!\w)(?:चले(?:गा|गी|गे)|चलता|चलती|पड़ेगा|पड़ेगी|दूसरा|दूसरी|हो (?:जाएगा|जाएगी|जायेगा|जायेगी))(?!\w)|"
     r"\b(?:accept\w*|support\w*|allowed?|valid|enough|eligible|mandatory|compulsory|required?|requires?|necessary|must|needs?|only|"
     r"optional|use[ds]?|using|works?|working|without|instead|replace\w*|substitute|alternative|which|options?|possible|"
     r"register\w*|registration|sign ?up|enrol\w*|travel|fly|go|sakt[aei]|sakte|ho jayega|chalega|chahiye)\b|"
@@ -66,7 +70,7 @@ class CredentialQuestion:
 
 
 def _missing(q: str, name: str) -> bool:
-    return bool(re.search(rf"\b(?:without|no|don't have|do not have|doesn't have|not have|haven't got)\s+(?:an?\s+|any\s+|my\s+|the\s+|"
+    return bool(re.search(rf"\b(?:without|no|don't have|do not have|doesn't have|not have|haven't got|never (?:had|got|enrolled for|applied for))\s+(?:an?\s+|any\s+|my\s+|the\s+|"
                           rf"valid\s+|chip[- ]enabled\s+)*(?:{name})|(?:{name})(?:\s+card)?\s+(?:hi\s+)?(?:not|nahi|nhi)\b|"
                           rf"(?:{name})(?:\s+card)?\s+(?:ke\s+|के\s+)?without\b(?!\s+(?:aadhaar|e-?passport|driving))", q))
 
@@ -74,16 +78,20 @@ def _missing(q: str, name: str) -> bool:
 def classify(text: str, *, trial: bool = False) -> CredentialQuestion | None:
     """Understand a question about accepted credentials, or return None. ``trial`` is the known context."""
     route = parse_route_query(text)
-    if route.flights or route.airlines or route.specific or route.generic:
-        return None  # a flight question always goes to the flight check
-    q = normalize_query(text)
+    q = _ID_NUMBER.sub("aadhaar", normalize_query(text))
     aadhaar, licence = bool(_AADHAAR.search(q)), bool(_LICENCE.search(q))
     passport, other = bool(_EPASSPORT.search(q)), bool(_OTHER_ID.search(q))
+    if (route.flights or route.airlines or route.specific or route.generic) and not (aadhaar or licence or other):
+        return None  # a flight question always goes to the flight check
+    # Cities only say what kind of journey it is. A named flight or airline also needs the flight check.
+    named_flight = bool(route.flights or route.airlines)
     listing = bool(_ANY_ID.search(q))
     if not (aadhaar or licence or passport or other or listing) or _MINOR.search(q) or _SOMEONE.search(q) or (
             not _CHOICE.search(q)):
         return None
-    international, domestic = bool(_TRIAL.search(q)), bool(_DOMESTIC.search(q))
+    international = bool(_TRIAL.search(q) or route.foreign_place)
+    domestic = bool(_DOMESTIC.search(q) or (route.domestic and not route.foreign_place))
+    instead = passport and domestic and bool(_INSTEAD.search(q))  # "a passport instead of Aadhaar or a licence"
     if passport and not (international or domestic or aadhaar or licence):
         if not _missing(q, r"e?-?passports?"):
             return None  # general passport questions belong to the document itself
@@ -105,7 +113,7 @@ def classify(text: str, *, trial: bool = False) -> CredentialQuestion | None:
     if not (aadhaar or licence or other or passport) and kind == "international":
         return None  # document checks for the trial are answered by the document itself
     subject: Literal["aadhaar", "licence", "epassport", "other", "any"] = (
-        "other" if other else "licence" if licence and not (aadhaar and not _missing(q, "aadhaar")) else
+        "epassport" if instead else "other" if other else "licence" if licence and not (aadhaar and not _missing(q, "aadhaar")) else
         "aadhaar" if aadhaar else "epassport" if passport else "any")
     names = {"aadhaar": "aadhaar", "licence": r"(?:driving )?licen[cs]e", "epassport": r"e?-?passports?"}
     missing = any(_missing(q, n) for n in names.values())
@@ -114,8 +122,8 @@ def classify(text: str, *, trial: bool = False) -> CredentialQuestion | None:
     details = licence and bool(_FORMAT.search(q))
     # "How do I register with Aadhaar?" needs the steps. "How can I travel without Aadhaar?" asks what is accepted.
     steps = bool(re.search(r"\bkaise\b|कैसे|\bhow\b(?! about| many)", q)) and not missing
-    return CredentialQuestion(kind, subject, missing, details, not steps and not _OTHER_TOPIC.search(
-        _FORMAT.sub(" ", q) if details else q))
+    return CredentialQuestion(kind, subject, missing, details, not steps and not named_flight and not (
+        _OTHER_TOPIC.search(_FORMAT.sub(" ", q) if details else q)))
 
 
 def follow_up(text: str, previous: str | None, *, trial: bool = False) -> CredentialQuestion | None:
@@ -123,14 +131,17 @@ def follow_up(text: str, previous: str | None, *, trial: bool = False) -> Creden
     if previous and _MINOR.search(normalize_query(previous)):
         return None  # "What if they don't have Aadhaar?" about a child: children have their own rules
     direct = classify(text, trial=trial)
-    if direct is not None or not previous or len(text.split()) > 10:
+    if direct is not None or not previous or len(text.split()) > 12:
         return direct
-    q = normalize_query(text)
-    before = classify(previous)
-    if before is None or not (_TRIAL.search(q) or _DOMESTIC.search(q)) or _OTHER_TOPIC.search(q):
+    q, route, before = normalize_query(text), parse_route_query(text), classify(previous)
+    international = bool(_TRIAL.search(q) or route.foreign_place)
+    domestic = bool(_DOMESTIC.search(q) or (route.domestic and not route.foreign_place))
+    if (before is None or not (international or domestic) or _OTHER_TOPIC.search(q) or _SOMEONE.search(q)
+            or _MINOR.search(q) or route.flights or route.airlines):
         return None
-    subject_only = _DOMESTIC.sub(" ", _TRIAL.sub(" ", normalize_query(previous)))
-    return classify(f"{subject_only.rstrip('?.! ')} {text}")
+    # Same credential, other journey. The places named earlier belong to the earlier question.
+    return replace(before, kind="both" if international and domestic else "international" if international else "domestic",
+                   pure=True)
 
 
 # --------------------------------------------------------------------------------- answer validation

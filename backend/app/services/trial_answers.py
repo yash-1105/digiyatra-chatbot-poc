@@ -173,6 +173,7 @@ def credential_answer(r: Retriever, questions: list[CredentialQuestion], locale:
         return None
     trial, who = p.trial_credential_rule, p.find("indian citizen", "chip-enabled epassport", "credential")
     physical = p.find("physical epassport", "mandatory")
+    regular = p.find("epassport-based vc is required", "regular international travel process")
     if any(q.kind != "domestic" or q.subject == "epassport" for q in questions) and not (trial and who and physical and p.starts and p.ends):
         return None
     sources: list[RetrievedChunk] = []
@@ -238,8 +239,12 @@ def credential_answer(r: Retriever, questions: list[CredentialQuestion], locale:
             continue
         if q.kind == "international":
             if q.subject == "epassport" and q.missing:
-                add("Without a chip-enabled ePassport, you can't join the international trial. You can still travel using the regular process.",
-                    "चिप वाले ई-पासपोर्ट के बिना अंतरराष्ट्रीय ट्रायल में शामिल नहीं हो सकते। सामान्य प्रक्रिया से यात्रा कर सकते हैं।")
+                g = f" {cite(r.record_hit(regular))}" if regular else ""
+                # The second statement is made only with its source. The first one follows from the rule cited below.
+                add("Without a chip-enabled ePassport, you can't join the international trial."
+                    + (f" You can still travel using the regular process{g}." if regular else ""),
+                    "चिप वाले ई-पासपोर्ट के बिना अंतरराष्ट्रीय ट्रायल में शामिल नहीं हो सकते।"
+                    + (f" सामान्य प्रक्रिया से यात्रा कर सकते हैं{g}।" if regular else ""))
             elif q.subject in ("aadhaar", "licence") and not q.missing:
                 add("No, not for the international trial.", "नहीं, अंतरराष्ट्रीय ट्रायल के लिए नहीं।")
         t, w = cite(r.record_hit(trial)), cite(r.record_hit(who))

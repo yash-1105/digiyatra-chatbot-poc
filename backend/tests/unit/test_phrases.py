@@ -293,6 +293,33 @@ def test_a_question_after_a_flight_question_is_never_dropped(full_retriever, tri
         assert len(records) > 1 and not (len(plan.facets) == 1 and plan.facets[0].route.pure), question
 
 
+@pytest.mark.parametrize("question,pure", [
+    ("Is 6E 9001 from Mumbai to Singapore in the face scan trial?", True),
+    ("Is 6E 9001 from Mumbai to Singapore in the passport entry trial?", True),
+    ("How do I scan my passport for 6E 9001 from Mumbai to Singapore in the trial?", False)])
+def test_the_trials_name_is_not_a_question_about_scanning(question, pure):
+    assert parse_route_query(question).pure is pure
+
+
+def test_male_the_city_and_plane_changes_are_understood():
+    assert parse_route_query("Chennai se Male Air India trial").destinations == [frozenset({"MLE"})]
+    assert not parse_route_query("Are male passengers from Chennai eligible for the trial?").destinations
+    assert parse_route_query("Air India Mumbai to Paris, changing aircraft in Bengaluru, trial eligible?").transit
+
+
+def test_indefinite_words_do_not_start_a_new_question():
+    for text in ("किसी दुकान पर रुकना है। क्या पहचान पत्र दिखाना होगा?", "kisi dukaan par rukna hai. kya ID dikhana hoga?"):
+        assert len(tiers.split_facets(text)) == 1, text
+    assert len(tiers.split_facets("ऐप किस फ़ोन पर चलता है? खाता कैसे हटाएँ?")) == 2
+
+
+def test_a_longer_follow_up_keeps_the_trial_context():
+    later = "Then would my cousin's old handset be fine for that as well?"
+    f = tiers.analyse(later, ["Which phones can be used in the international trial?"])[0]
+    assert f.scope == "trial" and f.inherited
+    assert tiers.analyse(later, ["How do I reset my passcode?"])[0].scope != "trial"
+
+
 def test_settings_are_unchanged_by_search_phrases():
     assert (PROJECT_DIR / "backend" / "app" / "rag" / "phrases.py").exists()
     assert not any("phrase" in name for name in Settings.model_fields)

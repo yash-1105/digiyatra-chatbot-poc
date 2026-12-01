@@ -250,5 +250,42 @@ def test_flight_and_procedure_questions_are_left_to_their_own_rules():
         assert found is None or not found.pure, q
 
 
+@pytest.mark.parametrize("question,kind,subject", [
+    ("On a Patna to Raipur trip, which is allowed: Aadhaar, or something else too?", "domestic", "aadhaar"),
+    ("Raipur jaate waqt Patna se licence chalega kya?", "domestic", "licence"),
+    ("क्या सूरत से जयपुर के लिए लाइसेंस चलेगा?", "domestic", "licence"),
+    ("Can I use Aadhaar from Delhi to Singapore in the trial?", "international", "aadhaar"),
+    ("Can I show a passport instead of Aadhaar on a flight from Surat to Jaipur?", "domestic", "epassport"),
+    ("I have never applied for Aadhaar. Is Digi Yatra possible on domestic trips?", "domestic", "aadhaar"),
+    ("आधार जरुरी है क्या?", "both", "aadhaar")])
+def test_cities_show_the_kind_of_journey(question, kind, subject):
+    found = classify(question)
+    assert found and (found.kind, found.subject, found.pure) == (kind, subject, True)
+
+
+def test_a_named_flight_or_airline_never_gets_only_a_credential_reply():
+    for q in ("Is IndiGo 6E 9001 from Mumbai to Singapore eligible if I use Aadhaar?", "Can I use a driving licence on Air India to Dubai?"):
+        found = classify(q)
+        assert found is None or not found.pure, q
+    assert follow_up("And on IndiGo to Dubai?", "Can I use Aadhaar?") is None
+
+
+@pytest.mark.parametrize("earlier,later,kind,subject", [
+    ("Can I use Aadhaar for the trial to Singapore?", "And from Surat to Jaipur?", "domestic", "aadhaar"),
+    ("Kya trial me licence chalega?", "aur Surat se Jaipur jaana ho to?", "domestic", "licence"),
+    ("क्या सूरत से जयपुर के लिए लाइसेंस चलेगा?", "और दिल्ली से सिंगापुर जाना हो तो?", "international", "licence")])
+def test_follow_ups_keep_the_credential_for_a_new_journey(earlier, later, kind, subject):
+    found = follow_up(later, earlier)
+    assert found and (found.kind, found.subject) == (kind, subject)
+    assert follow_up("What if she flies from Surat to Jaipur?", earlier) is None  # may be a child
+
+
+@needs_corpus
+def test_every_statement_without_an_epassport_is_cited(providers):
+    body = ask(providers()[0], "What if I don't have an ePassport?", "sarvam")
+    first = body["answer"].split("\n\n")[0]
+    assert "regular process" in first and re.search(r"\[\d\]", first)
+
+
 def test_cases_are_complete():
     assert len(QUESTIONS) == 12 and len(CASES) == 36 and json.dumps(QUESTIONS)

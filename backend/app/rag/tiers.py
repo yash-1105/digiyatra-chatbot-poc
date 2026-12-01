@@ -63,8 +63,8 @@ _SUBJECT = r"(?:the|it|this|that|they|there|i|we|you|he|she|my|our|any|anyone|di
 # "has/was/must …" starts a question only when a subject follows: "and has his own passport" does not.
 _QUESTION_WORD = (r"(?:how|what|where|which|when|why|who|whom|whose|can|could|is|are|do|does|will|should|"
                   rf"(?:was|were|did|would|must|may|am)(?=\s+{_SUBJECT}\b)|(?:has|had)(?=\s+(?:the|it|this|that|there|any|anyone|digi)\b)|"
-                  r"have(?=\s+(?:they|you|there)\b)|kis\w*|kidhar|kaha|"
-                  r"kya|kia|kaise|kese|kahan|kab|kitn[eai]|kaun\w*|kon\w*|कितनी|कहां|किस\w*|क्या|कैसे|कहाँ|कहां|कब|कितने|कितना|कौन\w*|किन)")
+                  r"have(?=\s+(?:they|you|there)\b)|kis(?:ka|ki|ke|ko|se|me|mein|par|pe|liye)?(?!\w)|kidhar|kaha|"
+                  r"kya|kia|kaise|kese|kahan|kab|kitn[eai]|kaun\w*|kon\w*|कितनी|कहां|किस(?:का|की|के|को|से|में|पर|लिए)?(?![\w\u0900-\u097f])|क्या|कैसे|कहाँ|कहां|कब|कितने|कितना|कौन\w*|किन)")
 _JOIN = re.compile(rf"(?<=[?!।])\s+|\s*,\s*(?:and|also|aur|और|तथा)\s+|\s*,\s+(?={_QUESTION_WORD}\s)|\s*(?:[,;]\s*|\s)(?:and|also|aur|और|तथा)\s+(?=(?:(?:currently|also|then|abhi|अभी|फिर|phir)\s+)?{_QUESTION_WORD}(?:\s|$))", re.I)
 _ASKS = re.compile(rf"\?|(?<!\w){_QUESTION_WORD}(?!\w)", re.I)
 # The travel date (or the question itself) lies after a closed window, or asks about a continuation.
@@ -430,7 +430,7 @@ def analyse(question: str, previous: list[str] | None = None, follow_up: bool = 
     single = whole.pure and bool(whole.flights) and not whole.domestic
     for text in [question] if single else split_facets(question)[:MAX_FACETS]:
         route = parse_route_query(text)
-        short = len(text.split()) <= 8
+        short = len(text.split()) <= (12 if last_scope == "trial" else 8)
         if (follow_up or short) and last_scope == "trial" and not route.eligibility:
             route = merge_route_query(route, last_route)
         facet = Facet(text, scope_of(text, route), route=route)

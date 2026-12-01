@@ -150,7 +150,7 @@ _PLACES: dict[str, frozenset[str]] = {alias: frozenset({code})
 _PLACES |= {name: frozenset(codes) for name, codes in COUNTRIES.items()}
 _PLACE = re.compile(r"(?<![\w])(" + "|".join(re.escape(p) for p in sorted(_PLACES, key=len, reverse=True)) + r")(?![\w])")
 # "Male" is also an English word: only a destination position counts ("to Male", not "male passengers").
-_MALE = re.compile(r"(?:(?<=\bto )|(?<=\bfrom ))male\b(?!\s+(?:passengers?|child\w*|travell?ers?|adults?|persons?))|\bmale(?= (?:maldives|ke liye|flight))")
+_MALE = re.compile(r"(?:(?<=\bto )|(?<=\bfrom )|(?<=\bse ))male\b(?!\s+(?:passengers?|child\w*|travell?ers?|adults?|persons?))|\bmale(?= (?:maldives|ke liye|flight))")
 
 _FLIGHT = re.compile(r"(?<![\w])(6 e|" + "|".join(c.lower() for c in AIRLINES) + r")[\s-]*0*(\d{3,4})(?![\w])")
 _TRIAL_WORD = re.compile(r"\b(?:trials?|dy-?ipt|e?-?passports?|international)\b")
@@ -161,7 +161,7 @@ _ORIGIN_AFTER = re.compile(r"\s*(?:\([a-z]{3}\)\s*)?(?:airport\s*)?(?:(?:se|to)\
 _DEST_BEFORE = re.compile(r"(?:\b(?:to|into|towards|for|reach)|→|->|–|-)\s*(?:the\s+)?$")
 _DEST_AFTER = re.compile(r"\s*(?:airport\s*)?(?:ke liye|के लिए|jaa?n[ea]|jaa?|जा\w*|tak\b|तक)")
 _VIA_BEFORE = re.compile(r"\b(?:via|through|(?:connecting|layover|stopover|transit|change planes|stop)\s+(?:in|at|via|through))\s+$")
-TRANSIT = re.compile(r"\b(?:transits?|(?<!data )transfers?|(?<!internet )connecting|layovers?|stopovers?|via|one[- ]stop)\b")
+TRANSIT = re.compile(r"\b(?:transits?|(?<!data )transfers?|(?<!internet )connecting|layovers?|stopovers?|via|one[- ]stop|chang(?:e|es|ing) (?:of )?(?:planes?|flights?|aircraft))\b")
 ARRIVAL = re.compile(r"\b(?:arrivals?|arriving|inbound|return(?:ing)? (?:flight|journey|trip)|coming back|flying back|landing in india|when (?:we|i) land)\b")
 # A direction followed by a word that is not a known place ("Delhi to Nowhereville", "Delhi se Nowhereville ...").
 _TO_WORD = re.compile(r"\bto\s+([a-z]{3,})\b")
@@ -193,10 +193,13 @@ _MY_FLIGHT = re.compile(r"\b(?:my|this|a particular|our|meri|hamari|apni)\s+(?:[
 _OTHER = re.compile(
     r"\bboarding gates?\b|\bpre-?sha\b|\bpesc\b|\bterminal entry\b|\btouch ?points?\b|\bchild\w*|\bminors?\b|\binfants?\b|"
     r"\bvisa\b|\bnfc\b|\bchip\b|\bscan\w*|\bupload\w*|\bboarding pass\b|\bbaggage\b|\bluggage\b|\bcredentials?\b|\baadhaar\b|"
-    r"\blicen[cs]e\b|\bstatus\b|\bstatuses\b|\breject\w*|\bpending\b|\bnotif\w*|\bdelet\w*|\bdata\b|\bprivacy\b|\bstor(?:ed?|age)\b|"
+    r"\blicen[cs]e\b|\bstatus\b|\bstatuses\b|\breject\w*|\bpending\b|\bnotif\w*|\bdelet\w*|\bdata\b|\bprivacy\b|\bstorage\b|\bwhere\b.{0,30}\bstored?\b|\bstored? (?:on|in|by)\b|"
     r"\bimmigration\b|\bdocuments?\b|\bmandatory\b|\bversion\b|\bdownload\w*|\bregist\w*|\bforeign\w*|\bemail\b|\bfeedback\b|"
     r"\berrors?\b|^when\b|\bwhen (?:do|does|did|is|are|will|should|can)\b|\bhow\b(?! about)|\bwhy\b|\bphysical\b|\bextend\w*|\bextension\b|\bcontinu\w*|\bwho\b|"
     r"\bwhat (?:happens|if|should|do|to)\b|\bkya kar\w*|क्या कर\w*|\b(?:steps?|procedure|process)\b|\bfail(?:s|ed|ing|ure)?\b|\bnot work\w*|\bstuck\b|\bproblems?\b")
+
+
+_TRIAL_NAME = re.compile(r"\b(?:(?:e?-?passport|face|facial)\s+){1,2}(?:scan(?:ning)?|entry|check(?:ing)?)\s+trial\b")
 
 
 @dataclass(frozen=True)
@@ -352,7 +355,8 @@ def parse_route_query(text: str) -> RouteQuery:
     r.generic = not r.specific and r.eligibility and bool(_LISTING.search(work)) and bool(
         re.search(r"\b(?:which|what|list|all|any|every)\b", work))
     r.unspecified = not r.specific and not r.generic and r.eligibility and bool(_MY_FLIGHT.search(q))
-    r.pure = r.eligibility and not r.unclear and not _OTHER.search(work)
+    # "The face scan trial" names the trial. It doesn't ask about scanning.
+    r.pure = r.eligibility and not r.unclear and not _OTHER.search(_TRIAL_NAME.sub(" trial ", work))
     return r
 
 
