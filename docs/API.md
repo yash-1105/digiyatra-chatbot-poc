@@ -104,6 +104,7 @@ Sessions are stored server-side as SHA-256 hashes of random tokens. They expire 
   "unanswered": [{"topic": "aadhaar_registration", "label": "Aadhaar registration", "count": 1, "keywords": ["fees"]}],
   "out_of_scope_count": 0,
   "evidence_tiers": {"1": 3, "1,2": 1},   // source tiers of cited evidence; aggregate counts only
+  // AI usage also reports "model_free_answers" per provider: sourced answers with no model call, tokens or cost
   "daily": [{"date": "2026-11-19", "conversations": 3, "questions": 5}],
   "recent": [{"conversation": "C-63EC2205", "topic": "aadhaar_registration", "topic_label": "Aadhaar registration",
               "questions": 2, "status": "resolved", "started_at": "…Z", "resolution_seconds": 1.7}]

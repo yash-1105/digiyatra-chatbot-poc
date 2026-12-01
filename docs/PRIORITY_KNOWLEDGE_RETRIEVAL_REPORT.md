@@ -1,207 +1,279 @@
-# Task 4: primary FAQ and three-tier knowledge retrieval
+# Task 4: primary FAQ, three-tier retrieval and final validation
 
-Verified 2026-12-01 on `feature/priority-knowledge-retrieval`, based on `main` at `a81332e`. Code commit: **`6e8a851`** (this report is in a later, documentation-only commit). **Nothing was merged, deployed, enabled or approved.** This report contains no FAQ text, route rows or secrets.
+Verified 2026-12-01 on `feature/priority-knowledge-retrieval`, based on `main` at `a81332e`. Application code: **`989f9c5`** (this report is in a later, documentation-only commit). **Nothing was merged, deployed or enabled.** This report contains no FAQ text, route rows, test questions or secrets.
 
-## 1. Status
+## 1. Summary
 
 | Item | Status |
 |---|---|
-| Three-tier retrieval | Done, shared by all three providers |
-| Primary FAQ | Ingested for **local testing only** (`local_test`) |
-| Approval of the primary FAQ | **Pending. Nobody has been recorded as the approver** |
-| Production package | Contains only the original 119 chunks. The primary FAQ is **withheld** until it is approved |
-| Live answers from the three models | **Not tested.** There are no provider keys on this server. Every AI result below uses mocked models |
+| FAQ approval | **Approved for customer-facing use** (this exact file only, §3) |
+| Approved corpus | **27 documents, 176 chunks** (119 original + 57 primary), `c66686c9b72f…` |
+| **Independent retrieval quality** | **27/72 → 47/72 → 50/72** on three separate question sets, each scored once (§4). The last safety fixes came **after** the final score, so they have no independent score of their own |
+| High-risk behaviour | No known case of a wrong "listed" flight or a trial shown as current after it ends. Broad tests check both (§5) |
+| Speed target (at most 50 ms more P95 retrieval time) | **Met in every category.** Every P95 is at least 211 ms faster (§6) |
+| Tokens | **No overall saving:** an average complete request is about 7% larger (§7) |
+| Live answers from the three models, Docker build | **Not tested** |
+
+**What this means:** the code is better tested and safer than the version pushed before this review. But the last independent score was **69%**, not the 100% implied by the earlier 37/37. Merging doesn't deploy anything. Before customers rely on it, **real models must be tested with new questions** (§11).
 
 ## 2. Architecture
 
 ```
-question ─► up to 3 parts (facets): scope = trial | domestic | neutral, flight details, dates
-   each part ─► TIER 1  primary FAQ          own matcher; covers the part? ─► stop
-            └─► TIER 2  verified official    only for what is still open ─► enough? ─► stop
-                                             (plus the reviewed PIB/DigiLocker statements)
-            └─► TIER 3  original corpus      minus statements that newer knowledge replaced
-   ─► applicability, contradictions ─► bounded evidence (best passage of every part first)
-   ─► the selected provider ─► citation and sentence grounding
+question ─► spelling-tolerant matching copy ─► up to 3 parts (trial | domestic | neutral, flights, dates)
+   each part ─► TIER 1  approved trial FAQ     covers the part? ─► stop
+            └─► TIER 2  verified official      only for what is still open ─► enough? ─► stop
+            └─► TIER 3  original corpus        without statements that newer knowledge replaced
+   ─► dates, contradictions ─► bounded evidence ─► chosen provider ─► citation and grounding checks
 ```
 
-- **Code:** `app/rag/tiers.py` (question parts, scope, primary matching), `app/rag/retriever.py` (`plan` → `complete` → `lower`), `app/rag/routes.py` (flight matching), `app/services/trial_answers.py` (fixed wording), `app/rag/clock.py` (Indian dates).
-- **No model decides the tier.** No extra model call, service, database, cache or worker was added, and chat never contacts an external site.
-- **Isolation:** tier 1 has its own in-memory matcher. Its text is left out of the other tiers' BM25 and TF-IDF weights. On the same corpus, legacy rankings **and scores** matched the previous code for the two questions compared directly. A unit test covers the isolation.
-- **Metadata:** every index row has a `source_tier` (1, 2 or 3). Primary rows also carry `source_id`, `document_type`, `authority`, `publication_date`, `source_version`, `effective_from`, `expires_on` (effective until), `supersedes`, `applicable_topics`, `language`, `scope`, `content_hash` and `approval_status`. `applicable_topics` is descriptive: matching doesn't use it. Official rows get the equivalent fields that exist for them. Legacy rows get their tier in the index, so their JSON lines don't change.
+- **Code:** `app/rag/tiers.py`, `retriever.py`, `routes.py`, `spelling.py`, `clock.py`, and `app/services/trial_answers.py`.
+- **No model chooses sources.** There is no extra model call, embedding service, reranker, Redis, database, worker or external request in chat. All three providers share one pipeline. Provider settings didn't change.
+- **Work done once:** the FAQ is parsed at ingestion. Each index loads into memory once and is reused, including the exact flight table. Place and airline patterns are compiled when the process starts. Passage relevance is remembered **per index**. Questions are never stored in it, and it is discarded with the index, so deleted YouTube data can't outlive it. 676 benchmark searches gave identical results, order and scores with and without it.
+- **Coverage decides when to stop.** Unfamiliar words no longer make a relevant trial record unusable. Related but incomplete records are marked partial, so lower tiers are searched too. Uncertain trial matches also get the FAQ's summary. An approved "all journeys" record can answer a general question by itself only if it covers **every known subject** in it.
+- **Spelling correction** changes only words the knowledge base doesn't know, and only when one closest match is clear. It is used for matching only. The provider and conversation keep the passenger's own words.
 
-### 2.1 When a tier is enough
+**Dates and newer information**
+- 42 of the 57 primary chunks apply only from 1 November to 31 December 2026 (Indian dates). The other 15 stay valid.
+- **From 1 January 2027,** every trial answer says that the trial has ended, including answers from records that stay valid, unless newer verified official information applies. A loosely related record can't hide this. Historical questions are answered with the dates.
+- A verified, applicable official record **dated after the FAQ** replaces only the claims it covers. Once the trial window closes, a current official trial record is always used. Contradictions are detected only for dates, versions, hours and Yes/No answers, so human review is still needed.
+- Replaced legacy text can't be used as current evidence. This covers the old domestic-only and ePassport-roadmap statements, and "other IDs may come later". The approved FAQ now lists Aadhaar **and Driving Licence** for domestic journeys, so questions about accepted IDs use that rule until it expires. **Please confirm this Driving Licence wording with your office before launch.** It visibly changes the answer to "What if I don't have Aadhaar?"
 
-| Rule | Value (`app/rag/tiers.py`) |
+## 3. Approval and corpus
+
+| Field | Recorded value |
 |---|---|
-| A primary record answers a part by itself | It covers at least 0.55 of the part's weighted terms, scores at least 0.45, and its **heading** matches |
-| A primary record counts as evidence at all | Coverage of at least 0.40 |
-| A question that doesn't mention the trial | Only records marked for all journeys or shared rules (score of at least 0.60), or a near-exact match with a heading that doesn't name the trial. Except for records marked for all journeys, lower-tier evidence is added too |
-| Tier 2 makes tier 3 unnecessary | Coverage of at least 0.75, a score of at least 0.35, and at least 0.8 × the best tier 3 score. Otherwise tiers 2 and 3 are ranked together |
+| File | `INTERNATIONAL_PASSENGER_TRIAL_FAQ.md`, dated 23 November 2026 |
+| SHA-256 | `100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab`: matches; ingestion refuses any other file |
+| Approved by | **Issuing office (approval confirmed by project owner)**. The project owner chose this wording when asked; no name or role was made up |
+| Date | 2026-12-01 |
+| Basis | The project owner's explicit confirmation in the project session, for this file hash only. It was recorded with `approve-source --basis`, a small new option, and the command was run again from the saved pending manifest. The record is stored in the private manifest and corpus |
 
-There is no tier score multiplier. The primary thresholds were set using the private question set. In the last calibration run, correct matches had coverage of at least about 0.60, apart from one route-list question that now uses a structural tag. Apart from the helpdesk phone-number question, uncovered trial questions were at most about 0.35. That one overlaps on purpose (about 0.59): the document has a support email but no phone number. These thresholds were set and tested on the **same** questions, so the coverage results are not an independent test. The tier 2 thresholds are conservative defaults checked with synthetic records, because no real tier 2 corpus has been approved yet.
+**Not approved:** other pending or supplemental records, social posts, scraped content, drafts and historical documents. Content-owner sign-off of the **original** corpus is separate and still **pending**.
 
-### 2.2 Dates and replaced information
-
-- **Each record has its own window.** 42 of the 57 primary chunks apply only from 1 November to 31 December 2026 (Indian dates). The other 15 stay valid, for example physical documents and what happens to data after the trial. Each record is checked on every request.
-- **From 1 January 2027:**
-  - The chatbot never presents the trial as current.
-  - "Can I use it today?" gets a fixed reply saying when the trial ended and that no extension is verified.
-  - Historical questions are still answered, with the trial dates first. Sentences about the ended evidence that claim it is current are removed.
-- **Newer official information wins only for the claim it covers.** The record must be verified, published, within its dates, and carry a **source-stated** date after the FAQ's. Primary records that contradict it on a date, version, number of hours or Yes/No are dropped. Our own fetch date never counts. A current reviewed announcement can also replace an expired trial.
-- **Limits of the contradiction check:** it compares only those values, not meaning. Human review of tier 2 records remains the safeguard for other conflicts.
-- **Old statements stay replaced.** The legacy "domestic only" and "ePassport roadmap" answers can't be retrieved, even after the trial ends. The old airport list is hidden while a newer published official count applies. It can still be used for answers clearly labelled as historical. Nothing was deleted.
-- **Manifest conflict C4:** its internal guidance now says that newer trial evidence takes precedence. The legacy chunks didn't change.
-
-### 2.3 Flights and routes
-
-Flight questions use **exact matching on the 15 rows**, not similarity. Airline names and codes, IATA codes, common city spellings (English, Hindi and Hinglish) and flight numbers are recognised. Eligibility comes only from the private rows; the code contains only public airport and airline names.
-- A pure eligibility question gets a fixed, cited answer **with no model call**, so every provider gives the same answer. Mixed questions go to the model with the route table as evidence.
-- The answer separates a listed flight, an unlisted flight, the wrong route, and an airline or departure airport that isn't listed. It also handles transit, arrivals and missing details.
-- The "all flights" rows apply only to Air India's direct international flights from the two listed airports. They never extend to other airports, Air India Express or IndiGo.
-- Each answer that checks the list says it isn't live flight status. When listed flights are shown, it also says terminal-entry availability doesn't guarantee the boarding gate. If details are missing, it asks for flight details but never a PNR or passport number. Delay or status questions still get the live-status reply.
-
-### 2.4 Behaviour that would have overridden the FAQ
-
-| Existing behaviour | Now |
+| Corpus check | Result |
 |---|---|
-| The PIB announcement replaced all evidence for international questions | It is used only for a part the FAQ leaves open |
-| An expired announcement ended the reply, even if newer evidence existed | Newer tier 2 evidence is checked first |
-| "My ePassport" and "my flight" were refused; "is my flight…" was always treated as live status | Answered from the document. Drafts, account access and real-time questions are still refused |
-| The prompt and the completeness check put domestic rules first for international questions | Skipped when the FAQ or newer trial evidence is used |
-| Qwen alone pinned legacy documents for some questions | Skipped when the FAQ or newer trial evidence is used |
-| Hinglish "beta" (son) was applied to "in Beta"; "chalega" (will it work) was read as "continue" | Both corrected |
-| The bilingual pattern was recompiled on every call | Compiled once |
+| Source files / approved documents / chunks | **38 / 27 / 176** (119 tier 3 + 57 tier 1: 37 FAQs, 5 sections, 15 route rows) |
+| Original 37 files / 119 chunks | Unchanged / **byte-identical and in the same order** |
+| Change from the tested pending corpus | Only `approval_status` changed |
+| `corpus_sha256` | `c66686c9b72f9c0f2c282abf2e0259ab42a06ddeba9fe13caeef34159f866b6c`; two fresh ingestions match |
+| Manifest SHA-256 | `19527e6e30bab54b1239a15f0571ee97cf11aec9628a6149c359c197b2ff32b5`; matches `corpus.json` |
+| Production loader, index build and API start-up | Pass with **no approval override**. The isolated check allowed SQLite only for its throwaway database |
+| DY-IPT draft | Still excluded |
 
-### 2.5 Caches, sources and analytics
+The closing line naming an internal source path isn't indexed. No public page matching the FAQ has been verified, so citations show its title and date without a link.
 
-- **Cache:** the reviewed-FAQ version now includes the priority policy, every tier's content and a new answer-rules revision. Older entries therefore become stale. Questions the primary FAQ answers skip the cache, and time-limited or replaced passages can't be cached. No cache was enabled. There is no semantic cache.
-- **Conversation:** only the user's own earlier questions provide context. Earlier assistant replies are still labelled as not evidence.
-- **Sources panel:** it shows the document title, section and date (23 November 2026), labelled "FAQ document". It doesn't show the private filename, a path or an invented URL. No matching public page has been verified, so the FAQ isn't linked.
-- **Analytics:** migration `0008_evidence_tiers` adds one nullable column, for example `1,2`. It stores no text or identifiers. The API also returns `source_tier` for evaluation; the interface doesn't show it.
-- **Synchronisation:** schedules, review, publication and YouTube retention rules weren't changed. Official records now also get tier metadata. Scraping can't overwrite the primary FAQ. A new version needs its own hash, review and approval. No YouTube feature was enabled.
+## 4. Independent question sets
 
-## 3. Primary FAQ: integrity and provenance
+**The earlier 37/37 was not independent:** those questions were also used to tune the matcher. For this review, two separate writing sessions created three sets of 72 questions from the source documents: one wrote A and B, and the other wrote C. The sets include English, Hindi, Hinglish, misspellings, follow-ups, multi-part, expired, conflicting and uncovered questions.
 
-| Check | Result |
+**How it worked**
+- The question sets, scorer, official test statements, corpus and application code were hashed **before the first run**. The scorer refuses to run if the set, scorer, statements or corpus changed, and reports whether the application code changed. Between the two freezes, only its command line and freeze-file location changed. A code comparison showed that the scoring functions and test harness were identical.
+- Each set's first result was saved read-only. After that, the set was used only to find problems.
+- A case passes only if the **evidence** contains the required facts, the right tier comes first, required tiers are present, and replaced text is absent. Flight, expiry and live-information cases have their own checks. HTTP 200 is never enough. "Uncovered" passes if an incomplete FAQ match isn't treated as complete. A real model must still decline to answer from any related evidence.
+- Models were mocked. This measures retrieval, source order and fixed answers, **not real answer wording**.
+
+| First and only independent run | Code | Score | FAQ | Flights | Expired | Conflict | Uncovered | Misspelled |
+|---|---|---|---|---|---|---|---|---|
+| **Set A** | Pushed retrieval code, plus model-free usage counting | **27/72 (38%)** | 4/20 | 4/12 | 3/4 | 1/4 | 5/5 | 0/10 |
+| **Set B** | After the first fixes | **47/72 (65%)** | 14/20 | 10/12 | 3/4 | 3/4 | 4/5 | 8/10 |
+| **Set C (final)** | After the second fixes, code frozen | **50/72 (69%)** | 17/20 | 10/12 | 3/4 | 3/4 | 5/5 | 7/11 |
+
+- **Set C by language:** English 21/28, Hindi 14/20, Hinglish 15/24. **Its weakest categories:** official pages 0/3, ambiguous 1/4, legacy 3/8, multi-part 3/6.
+- The sets have different questions, so scores aren't a like-for-like comparison. With 72 questions, a set's margin of error is roughly ±11 percentage points.
+- All three providers got the same evidence in all 216 cases.
+- **Limits:** the writers had already seen some project instructions and commit titles, so this was independent authorship, **not a fully blind test**. Sets A and B share some facts. Some cases have more than one reasonable answer, such as listing a route's eligible flights when the expected reply asks for details. Expectations weren't changed afterwards.
+- **After set C**, fixes were made for a wrong "listed" answer and a missing "trial has ended" message, plus related problems. A speed change that doesn't affect results followed. On the final code, **as regression checks only**, the sets score A 63/72, B 55/72 and C 54/72. Across all three, flights are 36/36, expired 12/12, uncovered 15/15 and conflict 11/12. **These aren't independent scores.**
+
+**Main problems found and fixed**
+
+| Problem | Where it was found |
 |---|---|
-| SHA-256 | `100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab`: **matches** the expected value, and ingestion refuses any other file |
-| Document date | 23 November 2026, read from the file and checked against the manifest |
-| Structure | **37** questions with their complete answers, **5** overview sections (including the guides) and **15** exact route rows linked to their question |
-| Provenance | Supplied by the owner's office and recorded as the intended primary source. The file itself says it came from website content. This has not been independently verified |
-| Removed line | The closing line naming an internal source-code path isn't passenger information, so it isn't indexed. The original file wasn't changed |
-| File permissions | Uploaded as `root`, world-readable, inside a private (0700) folder. Not changed |
+| Unfamiliar or misspelled words could hide a relevant FAQ answer | Set A |
+| Air India Delhi–Mumbai could be reported as listed; two flights in one question were checked against both destinations | Set A |
+| "Is Aadhaar mandatory?" could be answered with "Digi Yatra is voluntary" (**already in the version pushed before this review**) | Fix review after set A |
+| Replaced "other IDs may come later" text was still used | Set A |
+| Unrecognised Hindi words could make a generic match look complete; a live queue question in Hindi was answered; another "Beta" was read as "son" | Set B |
+| **Hinglish Delhi–Mumbai wording could still be reported as listed; a trial answer after the end date didn't say it had ended** | Set C |
+| Hindi city names, or cities missing from the place list, could make a domestic journey look listed | Broad safety test added after set C |
 
-### 3.1 Corpus
+## 5. Flights and safety tests
 
-| | Before | Local, approval pending | Production package now | After approval |
+- **All 15 rows** match names, codes and number formats in English, Hindi and Hinglish; the "all flights" rows use English and Hindi. For every row with a flight number, wrong numbers, airlines, origins and destinations are rejected.
+- **More than 3,000 domestic questions** cover each trial departure airport with every other Indian airport in the place list, 12 wordings (English, Hindi and Hinglish) and both participating airlines. **None gets a fixed "listed" answer or a request for more details.** Arrivals and connections are tested across all listed foreign places. If the direction or destination isn't clear, the fixed answer isn't used.
+- On 1 January 2027, the original, paraphrase, Hindi and Hinglish versions of all 37 FAQ questions are tested through chat. Every question treated as a current trial question gets an answer saying the trial has ended.
+- "Listed" answers include the passenger conditions and the document date, and say that they don't show live flight status. They also say that terminal entry doesn't guarantee the boarding gate. If details are missing, the bot asks for them but never for a PNR or passport number. Delay and status questions get the live-information reply.
+- **Pure eligibility questions make no model calls:** 0 in all 90 benchmark flight questions. They are counted as `model_free_answers`, separately from AI requests and costs. They use the existing telemetry table, so an older version won't count them as AI requests.
+
+## 6. Performance
+
+**Method:** `evaluation/performance.py` and `perf_worker.py`, run on 1 December 2026 on the same 4-core shared server at low priority.
+- Three setups ran in separate processes, in A-B-C-C-B-A order: **A** = `a81332e`, 119 chunks; **B** = new code, 119 chunks; **C** = new code, 176 chunks. B compared with A shows the effect of the code. C compared with B shows the effect of the FAQ.
+- Every setup used 341 questions (111 FAQ, 32 follow-up, 114 legacy, 18 official, 9 multi-part, 12 unanswerable, 45 flight) in three languages, and six synthetic official records. Follow-ups have fewer Hindi and Hinglish examples. Each question was measured 2 × 2 times after a warm-up. Chat and load tests used the isolated PostgreSQL. Models and outbound network access were mocked or blocked.
+- Percentiles use every measurement. **P99 with fewer than 100 measurements is close to the maximum, so read it as a rough guide.** Operating-system file caches weren't cleared for cold starts.
+
+**Retrieval only, P50 / P95 / P99 in ms**
+
+| Category (measurements per setup) | A: old | B: new code | C: new code + FAQ | C − A, P95 |
 |---|---|---|---|---|
-| Documents / chunks | 26 / 119 | 27 / **176** | 26 / **119** | 27 / **176** |
-| `corpus_sha256` | `adff17c04192…` | `96b0a15b7513…` | `adff17c04192…` | **`c66686c9b72f…`** (simulated in a temporary copy) |
+| FAQ (444) | 207 / 465 / 550 | 45 / 74 / 120 | **3.2 / 5.7 / 11** | −460 |
+| Official pages (72) | 206 / 287 / 346 | 45 / 76 / 104 | **45 / 75 / 146** | −212 |
+| Legacy (444) | 211 / 278 / 358 | 45 / 72 / 142 | **44 / 66 / 85** | −212 |
+| Multi-part (36) | 270 / 573 / 629 | 48 / 101 / 175 | **48 / 110 / 134** | −463 |
+| Follow-up (128) | 213 / 455 / 539 | 47 / 82 / 92 | **3.1 / 4.8 / 47** | −450 |
+| Unanswerable (48) | 193 / 277 / 417 | 44 / 63 / 111 | **43 / 56 / 127** | −221 |
+| Flights (180) | 190 / 237 / 311 | 45 / 69 / 175 | **2.9 / 3.8 / 7.9** | −233 |
+| **All (1,352)** | 207 / 409 / 511 | 45 / 75 / 131 | **4.6 / 58 / 79** | **−351** |
+| English (520) | 208 / 305 / 497 | 46 / 76 / 142 | **3.8 / 55 / 77** | −250 |
+| Hindi (416) | 206 / 433 / 556 | 45 / 77 / 109 | **5.8 / 64 / 87** | −369 |
+| Hinglish (416) | 208 / 421 / 500 | 44 / 68 / 122 | **5.0 / 57 / 75** | −365 |
 
-- All 119 original lines are **byte-identical and in the same order**. The hashes of the 37 original files are unchanged.
-- A fresh ingestion produces the same corpus. The DY-IPT draft is still excluded.
-- **A problem fixed on the way:** files are numbered alphabetically, so just adding the new file, even unlisted, renumbered the legacy chunks. Primary and unlisted files are now processed last.
+- **Choosing the source** (spelling, splitting the question and FAQ matching) takes 2.7 ms at P50 and 5.1 ms at P95. **Building the evidence** takes 0.02 / 0.04 ms.
+- **One optimisation was needed.** Before it, multi-part retrieval was **74 ms slower** than the old code at P95 (503 → 577 ms), which missed the target. Relevance was recalculated for hundreds of passages in every search. Remembering it per index fixed this without changing results, so no single-search redesign was needed. The earlier 204 → 99 ms result for other questions didn't include official records. The table above replaces it.
 
-### 3.2 Approval
+**Complete app response with an instant mocked model** (one warm request at a time, including database writes, but **not** real model or internet time)
 
-`local_test` is a separate status that production rejects in three places: the corpus loader, the application start-up, and the packaging script. Older code also refuses it. The manifest won't load an "approved" primary document without a named approver, a date and the matching hash.
+| P50 / P95 / P99 in ms | A: old | C: final | SQL queries, average / most (A → C) |
+|---|---|---|---|
+| All (676) | 254 / 476 / 597 | **41 / 105 / 148** | 4.96 / 6 → 4.91 / 6 |
+| FAQ (222) | 51 / 476 / 506 | **25 / 73 / 123** | 5.49 / 6 → 4.99 / 5 |
+| Official (36) | 271 / 349 / 408 | **60 / 67 / 72** | 5.00 / 5 → 5.00 / 5 |
+| Legacy (222) | 279 / 392 / 613 | **64 / 124 / 144** | 5.01 / 6 → 5.01 / 6 |
+| **Multi-part (18)** | **49 / 59 / 59** | 66 / **193 / 193** | 5.89 / 6 → 5.22 / 6 |
+| Follow-up (64) | 251 / 315 / 333 | **23 / 70 / 237** | 3.59 / 5 → 4.00 / 4 |
+| Flights (90) | 237 / 495 / 535 | **15 / 21 / 26** | 4.33 / 5 → 5.00 / 5 |
+| Unanswerable (24) | 219 / 507 / 532 | **47 / 89 / 92** | 5.00 / 6 → 5.00 / 6 |
 
-**The action for you:** the person with authority to approve the content reviews the file. On the machine that holds the private files, run this from `backend/` with their real name or role:
+**Multi-part app responses are 134 ms slower at P95 (18 measurements).** The old code often used one fixed statement and skipped retrieval, so it left some parts unanswered. The new code looks for every part. Its **retrieval** P95 is still well under the target. Flights add a telemetry write, but no model call.
 
-```bash
-.venv/bin/python -m app.cli approve-source INTERNATIONAL_PASSENGER_TRIAL_FAQ.md \
-  --sha256 100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab \
-  --approver "<real name or role>"
-EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli reindex   # expect corpus c66686c9b72f…
-cd .. && scripts/make_railway_context.sh && scripts/make_railway_context.sh --job
-```
+**Cold start** (6 fresh processes per setup; median / maximum, in ms)
 
-Both inventories must then show **176 chunks** and an empty `withheld_pending_approval`. This doesn't deploy anything. The older content-owner sign-off for the original corpus is separate and also **pending**.
-
-## 4. Test results
-
-| Check | Result |
-|---|---|
-| Backend, offline | **1,035 passed**, 0 failed, 7 skipped (PostgreSQL only), 15 live tests deselected. After that run, only test wording changed. The two new test files were then rerun: 318 passed, then 59 in the synthetic file after one last wording edit |
-| PostgreSQL 16.2 (local socket only) | **320 passed**, including those 7 tests |
-| Migration drill on PostgreSQL, with real old code | **16/16 steps:** 0004 → 0008; the 0004 and 0007 code both fail without the version stamp, then work after it; 0008 is restored; every analytics row is kept; the 0008 → 0007 downgrade and re-upgrade work |
-| Retrieval, original / paraphrase / Hindi / Hinglish | **37/37 in each**, after the context budget |
-| Contextual follow-ups / critical facts / uncovered questions | **28/28 / 20/20 / 24/24** |
-| General availability wordings / later-date questions | **16/16 / 4/4** |
-| Route rows | **15/15**, each in English, Hindi and Hinglish, using names, codes and numbers. The "all flights" rows are tested in English and Hindi only. Wrong number, airline, origin and destination are rejected for every listed flight |
-| Providers (**mocked** models) | Identical first evidence for Sarvam, Anthropic and Novita in three languages, on every fourth FAQ question |
-| Expanded evaluation, **mocked** models | **825/828**, 0 critical failures (§4.1) |
-| Browser tests, **mocked** models, desktop and mobile | **27/27**, 0 outbound attempts |
-| Ruff; frontend typecheck, lint and production build | Pass |
-
-### 4.1 The expanded evaluation: 825 rather than 828
-
-- **The three misses are one English question about e-gates** (`egate`), once per provider. Its earlier pass was false: it cited the obsolete "domestic only" answer, and the case accepted that file. The right passage ranks first, but the mock echoes only its list number (`1.`). That isn't an answer, so it triggers a retry. I didn't accept an unrelated file just to get 828.
-- **Eleven cases now also accept the primary FAQ as a source.** The other expected sources didn't change.
-- **New `--strict-mock` option:** the mock skips a leading list number, so a retry can't hide a wrong first passage. The result is **807/828 for both the old and the new code, with the same 21 misses**. The new option exposed a real bug in this work, now fixed: "Does Digi Yatra work for international flights?" got the airport checklist.
-- **Other bugs this evaluation found, now fixed and tested:** a flight number alone counted as a trial topic, and "foreign" overrode an explicit "domestic".
-- **Found by existing tests:** an uncited answer caused 4 paid calls instead of 2. This is fixed.
-
-Tests marked `pending_approval` use the approved-only corpus. Their assertions about pre-approval behaviour weren't changed, because production behaves that way until approval. Other tests now check the new totals as well as the 119 original chunks.
-
-### 4.2 Context size and speed
-
-`evaluation/priority_retrieval.py` ran the old code (`a81332e`) and the new code on the same questions with the same budget. No model was called.
-
-| Questions | Average evidence tokens (estimate) | Average passages | Median retrieval time | p95 |
-|---|---|---|---|---|
-| 168 trial questions | 353 → **225 (−36%)** | 1.86 → 1.14 | 212 → **1.6 ms** | 466 → 5.6 ms |
-| 24 other questions | 448 → 447 | 2.38 → 2.29 | 204 → **99 ms** | 257 → 126 ms |
-
-- Token counts are the application's own estimate (UTF-8 bytes ÷ 3). They **aren't provider usage or billed savings**, and they cover only the evidence, not the whole prompt.
-- The old code couldn't read the primary FAQ, so its answers used a different corpus. **Compare size and speed, not answer quality.**
-- 160 of the 168 trial questions used tier 1 only, and 8 used tiers 1 and 3. Pure flight questions make no model call in the chat flow, which isn't counted here.
-- For the 24 other questions, most of the speed-up comes from compiling the bilingual pattern once.
-- Times are from one run of each version on this shared server, with no database. Railway will differ. The benchmark didn't include any tier 2 records, so it doesn't measure the extra tier 2 search.
-
-## 5. Private deployment context
-
-Both contexts were built from `6e8a851` with a clean backend worktree: 101 files for the API and 100 for the sync job, which deliberately leaves out `railway.toml`. They are rebuilt after the documentation commit, so use the commit in the inventory.
-- They include the retrieval, sync and retention code and migrations 0001–0008. The corpus metadata includes the source tiers.
-- They don't include raw or curated files, the manifest, evaluation questions, credentials or databases. They also contain **no primary FAQ chunks**. The packaged chunks are byte-identical to the current production corpus. The FAQ's filename appears only in the package's private list of excluded documents.
-- A production-mode `ensure-index` run on the API package built 119 chunks. **The Docker image wasn't built** on this server.
-
-## 6. MacBook handoff
-
-Transfer these privately (SFTP) and keep the same relative paths. Never commit them.
-
-| File | SHA-256 | Action |
+| Step | A: old | C: final |
 |---|---|---|
-| `knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md` | `100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab` | **Add.** Can't be regenerated |
-| `knowledge/approval_manifest.json` | `83b742791f937f6dc38581e5ed9e235539ee2e94a93236cecc76c851660a5b76` | **Replace.** Can't be regenerated. `approve-source` changes this file and its hash |
-| `knowledge/evaluation/primary_faq_cases.json` | `8b25ffe1eedda059c69a735044635eed08a7ca8d7cc217de9abb162614304b87` | **Add.** Can't be regenerated. Only needed for the private tests and the benchmark |
-| The 37 original files in `knowledge/raw/` | Unchanged | Keep them. Transfer them only if they are missing, because ingestion needs all 37 |
-| `knowledge/deploy/chunks.jsonl` | `96b0a15b751378e424c6804743a202e49d30781b37f11b6b5d18caba162b9d55` (pending) | **Regenerate** (preferred) or replace |
-| `knowledge/deploy/corpus.json` | Contains a timestamp, so its hash changes on every run. Compare the `corpus_sha256` inside it | **Regenerate**, or transfer it together with `chunks.jsonl` |
-| `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` | Not applicable | **Regenerate.** Don't transfer |
+| Import the app | 2,189 / 2,333 | 2,258 / 2,319 |
+| Build the index (first start only) | 315 / 329 | 384 / 401 |
+| Load the existing index into memory | 130 / 157 | 161 / 174 |
+| Create the app (including migrations) | 447 / 492 | 470 / 585 |
+| First request | 281 / 298 | **168 / 315** |
+| Second request | 241 / 288 | **72 / 125** |
 
-`scripts/make_transfer_package.sh` creates one audited archive with all the source files in this table. **Approve on only one machine.** If that's Hostinger, transfer the manifest afterwards. If the pending manifest was already copied to the MacBook, replace it.
+**Simultaneous requests:** one server process, as in production. Each new request starts when one finishes. There were 150 mixed requests per level, rotating between the three mocked providers.
 
-**Reproduce it on the MacBook**, after checking out this branch and installing `backend/.venv`:
+| Users | A: P50 / P95 / P99 (ms) | A: requests/s | C: P50 / P95 / P99 (ms) | C: requests/s | C: CPU (% of one core) / memory | C: peak DB connections | Failures (A / C) |
+|---|---|---|---|---|---|---|---|
+| 1 | 245 / 500 / 615 | 4.3 | **56 / 84 / 124** | **20.6** | 93% / 325 MB | 2 | 0 / 0 |
+| 5 | 1,097 / 1,928 / 2,434 | 4.4 | **288 / 834 / 1,141** | **14.4** | 95% / 329 MB | 5 | 0 / 0 |
+| 10 | 2,139 / 3,309 / 3,887 | 4.4 | **498 / 702 / 830** | **19.9** | 104% / 333 MB | 9 | 0 / 0 |
+| 25 | 6,083 / 8,416 / 9,202 | 4.0 | **1,104 / 1,595 / 2,309** | **21.3** | 102% / 336 MB | 15 | 0 / 0 |
+| 50 | 13,310 / 16,783 / 17,032 | 3.6 | **2,557 / 2,716 / 2,745** | **19.4** | 103% / 340 MB | 15 | 0 / 0 |
+| 10, with an index rebuild and swap started | 2,232 / 3,460 / 4,363 | 4.3 | **501 / 857 / 983** | **19.2** | 105% / 382 MB | 10 | 0 / 0 |
+
+- The old code used 98–101% of one core and 297–337 MB, with 2–15 database connections. The new code uses roughly 28–45 MB more memory.
+- **Limit:** retrieval runs on the server's only worker, so one full CPU core sets the ceiling and extra requests wait. Neither version changed that. Results for 5 users vary more because each level has only 150 requests. Connections peaked at 15, SQLAlchemy's default per-process limit. The index swap caused no failures. The load test sent requests directly to the app on this server. Production wasn't tested, and Railway's results will differ.
+
+## 7. Estimated tokens
+
+These are the app's own estimates (UTF-8 bytes ÷ 3) **per question, including questions with no model call**. They **aren't billed usage or savings**. "System" is the system prompt. "Complete" also includes the user message, history and evidence, but not the model's reply.
+
+| Category | Evidence A → C | History A → C | System A → C | **Complete A → C** | Model calls A → C |
+|---|---|---|---|---|---|
+| **All** | 302 → 288 | 3 → 7 | 762 → 838 | **1,276 → 1,366 (+7%)** | 0.74 → 0.82 |
+| FAQ | 294 → 220 | 0 → 0 | 869 → 989 | 1,467 → 1,541 (+5%) | 0.85 → 0.96 |
+| Official | 199 → 135 | 0 → 0 | 1,026 → 1,026 | 1,427 → **1,362 (−5%)** | 1.00 → 1.00 |
+| Legacy | 483 → 513 | 0 → 0 | 1,017 → 1,008 | 1,727 → 1,746 (+1%) | 0.99 → 0.98 |
+| **Multi-part** | 248 → 702 | 0 → 0 | 912 → 1,026 | **1,582 → 2,105 (+33%)** | 0.89 → 1.00 |
+| Follow-up | 263 → 196 | 35 → 76 | 545 → 993 | 937 → 1,553 (+66%) | 0.53 → 0.97 |
+| Flights | 12 → 0 | 0 → 0 | 46 → 0 | 71 → **0** | 0.04 → **0** |
+| Unanswerable | 75 → 84 | 0 → 0 | 172 → 172 | 314 → 317 (+1%) | 0.17 → 0.17 |
+
+- **There is no overall saving.** Evidence is about 5% smaller overall. Complete requests are larger mainly because the bot now answers questions the old code refused. The old code made no model call for 47% of these follow-ups and 15% of FAQ questions. Estimated tokens **per model call** fell from about 1,717 to 1,672 (−3%).
+- **New code by cited source:** tier 1 uses 190 evidence tokens and 1,226 in total (394 responses). Tier 2 uses 92 and 1,184 (38). Tier 3 uses 529 and 1,798 (220). 24 responses cited no source. Some responses cite only one of the sources they received.
+- **Nothing was shortened to save tokens.** Each FAQ record and the route table stays whole, including its conditions, dates, exceptions, restrictions, steps and privacy rules. Multi-part questions and uncertain matches get **more** evidence. Existing token controls and optional caches didn't change, and disabled caches stayed off.
+
+## 8. The mocked evaluation
+
+| Mode | Old (pushed) code | Final code |
+|---|---|---|
+| Standard | 825/828 | **825/828**, 0 critical failures |
+| Strict (`--strict-mock`) | 807/828 | **807/828**, 0 critical failures, the **same 21 misses** |
+
+**The 3 standard misses** are one English e-gate question, tried once with each provider. A step-by-step trace showed:
+1. **Retrieval and evidence are correct:** the e-gate steps in `airport_guide.md` come first.
+2. **The mock model** returns only the list number, `1. [S1]`.
+3. **Answer checking** correctly removes it, because it contains no answer.
+4. The app retries with less relevant evidence, which the mock repeats. In strict mode, the first attempt works, with one call and the right source.
+
+This is mocked-model behaviour. The expected answer wasn't changed for it, and **the question must be part of live testing**. It also shows an existing weakness: the retry can rank an unrelated FAQ above a more relevant section. It didn't cause a wrong answer with a realistic mock reply, so this general ranking wasn't changed.
+
+**Expected sources changed for three cases only:** `no_aadhaar`, `switch_language` and `domestic_only` now also accept the FAQ. It newly covers those questions and replaces outdated statements. The other expectations from this review didn't change.
+
+## 9. Caches, history and analytics
+
+- The reviewed-FAQ cache key includes the approved corpus, the manifest, all indexed content and the source-priority policy version. The approved FAQ therefore makes older entries stale. Questions the FAQ answers skip the cache, and time-limited or replaced passages can't be cached. The cache isn't used when there is conversation history. **No cache was enabled.**
+- Earlier assistant replies are still labelled as not evidence. Only the passenger's earlier questions provide context. Browser and automated tests cover history, model and language switching, redaction, expiry and clearing.
+- Migration `0008_evidence_tiers` stores only source tiers (for example `1,2`), never question text. **No new migration was added in this review.**
+- Sync schedules, content review and YouTube retention didn't change. YouTube, oEmbed and production sync stay off.
+
+## 10. Final regression results
+
+| Check | Previous | Final |
+|---|---|---|
+| Backend, offline | 1,035 | **1,093 passed**, 0 failed, 7 skipped (PostgreSQL only), 15 live tests deselected |
+| PostgreSQL 16.2 (local socket only) | 320 | **346 passed**, 0 skipped |
+| Upgrade and rollback drill with real 0004 and 0007 code | 16/16 | **16/16** |
+| Mocked evaluation, standard / strict | 825 / 807 of 828 | **825 / 807 of 828** |
+| Mocked browser tests, desktop and mobile | 27/27 | **27/27**, 0 outbound attempts |
+| Ruff; frontend typecheck, lint and production build | Pass | **Pass** |
+
+After the final full run, only private-sounding test wording and two code comments changed. The two affected test files were rerun (376 passed). Comparing the parsed code showed that the application itself was **identical** to the tested version. The backend run includes the corpus, approval, three-tier, FAQ, flight, cache, sync, YouTube retention, history, privacy and security tests. The holdout sets are run separately (§4).
+
+## 11. Before production
+
+1. **Live tests of all three models** in English, Hindi and Hinglish, with owner-set spending limits. Include the **e-gate question**, the Driving Licence change, unclear flight wording and **new questions from outside the project**. Agree a passing score first, and review any misleading answer.
+2. **Confirm the Driving Licence wording** for domestic journeys with the issuing office (§2).
+3. **Content-owner sign-off of the original corpus** is still pending. It's separate from the FAQ approval.
+4. **Check automatic deploys** on Railway and Vercel before merging, then follow `FINAL_DEPLOYMENT_READINESS.md`.
+5. **Migration 0008:** older images **won't start** until the database version is stamped (runbook §8).
+6. **Official records:** none have been reviewed for production. Publish a verified record if the trial is extended. The trial ends on **31 December 2026**.
+7. **Not yet done:** the Docker image build, and checks of Railway and Vercel settings and limits.
+8. **YouTube** stays off until its compliance questions are resolved.
+9. **Known limits:** matching is lexical, not semantic. Hinglish, legacy, official-page, ambiguous and multi-part questions are the weakest areas. Questions are split into at most three parts. After launch, watch `knowledge_gap`, `evidence_tiers` and `model_free_answers`.
+
+## 12. MacBook handoff
+
+Hostinger root: `/home/claudeuser/Yash/digiyatra-latest/`. Use the **same relative path** on the MacBook. Transfer privately, never through Git. Set folders to `700` and files to `600`.
+
+| Relative path (source and destination) | SHA-256 | Action |
+|---|---|---|
+| `knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md` | `100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab` | **Add** |
+| `knowledge/approval_manifest.json` (approved) | `19527e6e30bab54b1239a15f0571ee97cf11aec9628a6149c359c197b2ff32b5` | **Replace**. Don't run `approve-source` again |
+| `knowledge/evaluation/primary_faq_cases.json` | `8b25ffe1eedda059c69a735044635eed08a7ca8d7cc217de9abb162614304b87` | **Add**. Needed for the private FAQ tests |
+| The other 37 `knowledge/raw/` files | Unchanged | Keep. Copy any that are missing |
+| *Optional:* `knowledge/evaluation/holdout_a.json` | `a3f5dadd36307036d81dbea86751cee83a8101a4e55169ed617cf6808c0af42b` | Add all optional files only to rerun the holdout diagnostics |
+| *Optional:* `knowledge/evaluation/holdout_b.json` | `69a6f3da796546fabe5e86030e5602dbb9d5e0aa4812d8547a74bcf8f00616e7` | Add |
+| *Optional:* `knowledge/evaluation/holdout_c.json` | `dfb525668abd7fdb0aed9e56eb47ee5ea4c80fe3850ebdfc1795137ad4da6318` | Add |
+| *Optional:* `knowledge/evaluation/HOLDOUT_FREEZE.json` | `2b8fd4554252b22e2950a2d45f51c68123af94665dd77cddcc97e0f244d07ed4` | Add |
+| *Optional:* `knowledge/evaluation/HOLDOUT_FREEZE_C.json` | `9409fd89d3a41e55700b6c3545256c4a024e410ee9b7def68200175e74706cd5` | Add |
+| *Optional:* `.cache/holdout/tier2_fixtures.json` | `4210a60e72381907f0da99c6c0caac93212b72b2f1cc16f49ba89f2d46f05f9d` | Add |
+
+**Regenerate; don't transfer:** `knowledge/deploy/`, `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` and `frontend/.next/`. `chunks.jsonl` must hash to `c66686c9…`. The hash of `corpus.json` changes on every run because it contains a timestamp, so compare the `corpus_sha256` inside it. Only the holdout regression files on Hostinger are kept for reference. Sets A and B can't be rerun with the frozen command, because the scorer file changed after their freeze (§4).
 
 ```bash
+# In the checkout of this branch, after the private transfer:
+chmod 700 knowledge knowledge/raw knowledge/evaluation
+chmod 600 knowledge/approval_manifest.json knowledge/raw/* knowledge/evaluation/*
 shasum -a 256 knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md knowledge/approval_manifest.json \
-  knowledge/evaluation/primary_faq_cases.json
-cd backend && EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli reindex
-shasum -a 256 ../knowledge/deploy/chunks.jsonl        # 96b0a15b7513… pending, c66686c9b72f… after approval
-.venv/bin/python -m pytest                            # the private tests run only if the private files are present
-PYTHONPATH=. .venv/bin/python -m evaluation.priority_retrieval
+  knowledge/evaluation/*.json
+cd backend
+EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli reindex      # corpus + curated files + local index
+shasum -a 256 ../knowledge/deploy/chunks.jsonl                      # must start c66686c9b72f
+EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli ensure-index # must say "no rebuild"
+.venv/bin/python -m pytest
 cd .. && scripts/make_railway_context.sh && scripts/make_railway_context.sh --job
+cd frontend && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
-Stop if a hash differs. Don't edit `knowledge/deploy` by hand.
+Both inventories must show the release commit, `backend_worktree_clean: true`, **176 chunks** (`{"1": 57, "3": 119}`), `c66686c9…` and an empty `withheld_pending_approval`. **Stop if anything differs.** Never edit `knowledge/deploy` by hand.
 
-## 7. Remaining blockers and limits
+## 13. Private deployment packages
 
-1. **Approval of the primary FAQ** (§3.2) is pending. If you deploy without it, production has the new code but **not** the FAQ, and the existing PIB and domestic behaviour continues. Sign-off of the original corpus is pending too.
-2. **Live checks of all three models** are needed in English, Hindi and Hinglish, with spending caps set by the owner. Mocked results don't show how real models word answers.
-3. **Migration 0008 changes the rollback procedure.** An older image **won't start** until the database is stamped back. Follow `FINAL_DEPLOYMENT_READINESS.md` §8.
-4. **The trial ends on 31 December 2026.** No deployment or job is needed on the day. To reflect an extension, publish a verified official record or approve a new version of the FAQ.
-5. **No real tier 2 records are approved for production yet**, so that tier is tested only with synthetic and reviewed test records.
-6. **Matching is lexical, not semantic.** Unusual wording can miss the FAQ, and questions are split into at most three parts. Watch the `knowledge_gap` data and `evidence_tiers` after launch. Test with new passenger questions, because the thresholds were set on the same questions used for testing.
-7. **YouTube stays disabled**, and its compliance questions are still open. The first Docker build and the current Railway and Vercel settings are also unchecked.
+Both packages are rebuilt after the documentation commit, so use the commit in their inventories. The checks cover the code, migrations 0001–0008, approval status, corpus hash and excluded private files. A production-mode start-up test uses the packaged API corpus. **No Docker image was built** on this shared server. The frontend is built from Git, so it has no private package.

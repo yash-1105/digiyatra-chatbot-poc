@@ -2,32 +2,31 @@
 
 Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). Task 4 was verified on 2026-12-01 on `feature/priority-knowledge-retrieval` (§0). **Task 4 hasn't been merged. Nothing was deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
 
-## 0. Task 4: primary FAQ and source priority (2026-12-01)
+## 0. Task 4: approved FAQ, source priority and final validation (2026-12-01)
 
-Full details, approval steps and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md`.
+Full results, limits and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md`. **Application code: `989f9c5`.**
 
-- **Source order for each part of a question:** 1) the office-supplied international trial FAQ, 2) verified and published official records, 3) the original corpus. A source counts only if it covers that part. Newer verified official information replaces only the claims it covers. Replaced legacy statements are never used as current facts.
-- **Approval is pending.** The FAQ is marked `local_test`, so production refuses it and the packaging script leaves it out. Only `approve-source`, run with a real approver's name and the exact file hash, can change this.
-
-| Release | Chunks | `corpus_sha256` | `withheld_pending_approval` |
-|---|---|---|---|
-| **Before FAQ approval** | 119 | `adff17c04192…` (same as production now) | Names the FAQ |
-| **After FAQ approval** | 176 (119 original + 57 primary) | `c66686c9b72f…` | Empty |
-
-  Check both inventories against the right row. Any other result means **stop**. Below, "the expected corpus" means that row.
-- **New migration:** `0008_evidence_tiers` adds one nullable analytics column. **Any older image needs the §8 stamp before it can start.**
-- **Trial dates:** from 1 January 2027 (Indian date), the trial is never presented as current. No deployment or job is needed.
+- **FAQ approved for customer-facing use:** this exact file only. Recorded approver: *Issuing office (approval confirmed by project owner)*. Nothing else was approved. Content-owner sign-off of the **original** corpus is still **pending**.
+- **Expected corpus: 176 chunks** (119 original + 57 primary) from **27 documents**, with `corpus_sha256` `c66686c9b72f…`. Both package inventories must show this, `chunks_by_tier` `{"1": 57, "3": 119}`, the release commit, `backend_worktree_clean: true` and an **empty** `withheld_pending_approval`. Any other result means **stop**. Below, "the expected corpus" means this one. **Before this release**, production serves the 119-chunk corpus (`adff17c04192…`).
+- **Source order for each part of a question:** 1) the approved trial FAQ, 2) verified and published official records, 3) the original corpus. Newer verified official information replaces only the claims it covers. Replaced legacy text is never used as current fact.
+- **From 1 January 2027 (Indian date),** trial answers say that the trial has ended, unless newer verified official information applies. No deployment is needed on the day.
+- **Migration `0008_evidence_tiers`** adds one nullable analytics column. **Any older image needs the §8 stamp before it can start.**
 - **Unchanged:** provider settings, sync schedules, production flags, caches (still off) and YouTube (still off).
 
 | Task 4 check | Result |
 |---|---|
-| Backend, offline / PostgreSQL 16.2 | **1,035 passed**, 7 skipped (PostgreSQL only) / **320 passed** |
-| FAQ retrieval: original, paraphrase, Hindi, Hinglish | 37/37 each |
-| Route rows | 15/15, with wrong details rejected for every listed flight |
-| Expanded evaluation, **mocked** | 825/828, 0 critical failures; the 3 misses are explained in the report |
+| **Independent questions (first and only run per set)** | **27/72 → 47/72 → 50/72**; the final safety fixes came after the last score |
+| Backend, offline / PostgreSQL 16.2 | **1,093 passed** / **346 passed**, 0 failures |
+| Route rows and broad flight/expiry safety tests | Pass; no wrong "listed" answer or missing "trial has ended" message in any tested case |
+| P95 retrieval against the old code | 409 → **58 ms** overall; every category is at least 211 ms faster |
+| 1–50 simultaneous users, locally, mocked models | About 4 → **14–21 requests/s**, 0 failures |
+| Average complete request (estimated tokens) | **About 7% larger**; no overall saving is claimed |
+| Expanded evaluation, **mocked**: standard / strict | 825/828 / 807/828, 0 critical failures; the misses are explained in the report |
 | Browser tests, **mocked** | 27/27 |
-| Migration drill: 0004 and 0007 code against 0008 | 16/16 steps |
+| Migration drill with 0004 and 0007 code against 0008 | 16/16 steps |
 | Live model answers, Docker build | **Not tested** |
+
+**Before customers rely on this release:** test all three real models in English, Hindi and Hinglish, with a passing score agreed in advance. Include the e-gate question, unclear flight wording and new questions from outside the project. Ask the issuing office to confirm that Driving Licence is accepted for domestic journeys. Report §11 has the full list.
 
 ## 1. Defects found and fixed in this review (Tasks 1–3)
 
@@ -217,7 +216,7 @@ On the MacBook, check the existing logins with `railway whoami` and `vercel whoa
 **0. Before starting**
 - Check for automatic deploys (§6), spending headroom, and the Railway and Vercel project and service names.
 - In Railway, open the Postgres volume's Backups tab. Take a manual backup and confirm it is listed. If backups aren't available on this plan, make a private `pg_dump` from the MacBook. **Don't continue without a backup.** Once YouTube syncing is on, backups must also follow §3.1.
-- Record the current backend and Vercel deployment IDs, the release commit, and the current 119-chunk health result.
+- Record the current backend and Vercel deployment IDs, the release commit, and the current health result (119 chunks before this release).
 
 **1. Merge:**
 ```bash
@@ -225,7 +224,7 @@ git fetch origin && git switch main && git pull --ff-only
 git merge --ff-only origin/feature/priority-knowledge-retrieval
 git push --dry-run origin main && git push origin main
 ```
-On the MacBook, update the checkout the same way, add the private files listed in the Task 4 report (§6) and set up `backend/.venv`. If the FAQ is approved, record that first. Then run `reindex` and the tests, build both contexts, and check both inventories against §0.
+On the MacBook, update the checkout the same way, add the private files listed in the Task 4 report (§12), including the **approved manifest**, and set up `backend/.venv`. Don't run `approve-source` again. Then run `reindex` and the tests, build both contexts, and check both inventories against §0.
 
 **2. Deploy the backend** with `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED=false` and `FAQ_CACHE_ENABLED=false`. Leave other variables alone.
 ```bash
@@ -235,7 +234,7 @@ This is also the first real Docker build. If the build fails, the database is un
 
 **3. Migrations:** `start.sh` applies 0005–0008 (if production is still on 0004) before the API starts. They only add tables, columns and indexes. Check the log, then health: `migrated: true`. **If migrations ran but the release is unhealthy, follow §8 straight away.** The old container may still be serving, but it can't restart.
 
-**4. Existing knowledge:** confirm the expected corpus (§0): 119 chunks before FAQ approval, 176 after. Also check admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
+**4. Existing knowledge:** confirm the expected corpus (§0): **176 chunks**. Also check admin login and analytics. Confirm that the existing reviewed PIB and DigiLocker supplements still answer. Don't reset the database or re-run ingestion of the raw documents.
 
 **5. Reviewed supplemental knowledge:** there is **nothing human-reviewed to import yet**. The local database's 15 `verified` records were auto-approved by a development-only setting and don't name a reviewer.
 - **Correction:** an earlier version of this document said a plain import would carry them over as verified. That was wrong: `sync-import-bundle` changes any approval without a named reviewer to `pending_review`. Seven of the 15 are YouTube videos, which are no longer exported.
@@ -320,6 +319,6 @@ The drill tested both versions. Step 2 uses 0004 as its example. The new column 
 ## 9. Pending content (does not block deployment preparation)
 
 - **Local review queue:** **122** records (118 website and document records, 4 social posts). Nothing was approved in this review. Production will build its own queue. Sign-off of the original manifest is also pending.
-- **Office FAQ:** received and ingested in Task 4, **approval pending** (§0). A future version needs its own file hash, review, approval and backend deploy. Scraping never overwrites it. Website captures of allow-listed Foundation pages use `sync-import` and always need review. No architecture change is expected for formats the pipeline already reads (Markdown, DOCX, CSV); convert and check other formats first.
+- **Office FAQ:** **approved** and ingested in Task 4, for this exact file only (§0). A future version needs its own file hash, review, approval and backend deploy. Scraping never overwrites it. Website captures of allow-listed Foundation pages use `sync-import` and always need review. No architecture change is expected for formats the pipeline already reads (Markdown, DOCX, CSV); convert and check other formats first.
 - **Transcripts (VTT/SRT)** use `sync-import-transcript`. **Official X and LinkedIn exports** use `sync-import-social`. Both exist now, and consequential content needs review. Instagram and Facebook imports stay refused until an official account is verified.
 - **Foundation website:** still blocked for automated collection (HTTP 403 when last checked on 2026-11-25). No workaround was attempted.
