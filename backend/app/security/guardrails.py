@@ -58,7 +58,9 @@ _GREETING = re.compile(
 # Real-time / transactional requests the assistant cannot answer from static knowledge.
 _LIVE_STATUS = re.compile(
     r"(?i)\b(flight status|is my flight|my flight (number|is)|delayed|delay(ed)? today|gate number|which gate|"
-    r"(queue|wait(ing)?) (time|length).{0,20}(now|today|right now)|(right now|today|currently).{0,30}(working|down|open|queue)|"
+    r"(queue|wait(ing)?) (time|length).{0,20}(now|today|right now)|"
+    r"(right now|currently|at the moment)\b.{0,60}\bqueues?\b|\bqueues?\b.{0,40}\b(right now|currently|at the moment)|"
+    r"(right now|today|currently).{0,30}(working|down|open|queue)|"
     r"(e-?gates?|gates?|digi ?yatra|lanes?|counters?)\b.{0,40}\b(working|down|open|closed|functional|operational|running)\b.{0,25}\b(now|today|right now|currently|at the moment|tonight)|"
     r"(now|today|right now|currently|at the moment)\b.{0,40}\b(e-?gates?|digi ?yatra|lanes?)\b.{0,30}\b(working|down|open|closed|functional|operational)|"
     r"pnr status|book (a )?(ticket|flight)|cancel (my )?(ticket|flight)|refund|baggage allowance|check[- ]?in status|seat (number|availability))\b"

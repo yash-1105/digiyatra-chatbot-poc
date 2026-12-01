@@ -8,7 +8,14 @@ import unicodedata
 # Query synonyms and claim concepts. Unknown Devanagari words remain visible to validation.
 TERMS = {
     # Task 4: trial vocabulary, destinations and flight questions.
-    "बीटा": "betatest", "लेट": "late", "ईपासपोर्ट": "e-passport", "ई–पासपोर्ट": "e-passport", "इंटरनेशनल": "international",
+    "इस समय": "right now", "इस वक्त": "right now", "फिलहाल": "right now", "लंबी": "long", "लम्बी": "long", "भीड़": "queue",
+    "देश के अंदर": "domestic", "देश के भीतर": "domestic", "गारंटी": "guarantee", "आईडी": "id",
+    "बीटा": "betatest", "लेट": "late", "सूची": "list", "लिस्ट": "list", "मिट": "delete", "मिटाना": "delete", "हट": "delete",
+    "हटा": "remove", "बढ़ाया": "extended", "बढ़ेगा": "extended", "बदलना": "change", "बदलें": "change",
+    "पुरानी": "old", "रिकॉर्ड": "record history", "यात्राओं": "trips", "पकड़": "detect", "रोके": "steady", "दबाना": "tap",
+    "जोड़": "add", "दिखाना": "show", "इजाज़त": "permission", "परमिशन": "permission", "पता": "know", "जुड़वाँ": "twins",
+    "पासकोड": "passcode", "पहली बार": "introduced", "सबसे पहले": "introduced", "कार्ड": "card", "काउंटर": "counter",
+    "चेहरा दिखाकर": "face scan", "लाइन": "queue", "कतारें": "queues", "बैटरी": "battery", "ईपासपोर्ट": "e-passport", "ई–पासपोर्ट": "e-passport", "इंटरनेशनल": "international",
     "कोलंबो": "colombo", "दुबई": "dubai", "माले": "malé", "कुआलालंपुर": "kuala lumpur", "कुआला लंपुर": "kuala lumpur",
     "शारजाह": "sharjah", "बैंकॉक": "bangkok", "बैंकाक": "bangkok", "फुकेत": "phuket", "फुकेट": "phuket", "दोहा": "doha",
     "कुवैत": "kuwait", "सिंगापुर": "singapore", "लंदन": "london", "बेंगलूरु": "bengaluru", "बैंगलोर": "bengaluru",
@@ -370,6 +377,18 @@ TERMS = {
 }
 HINGLISH = {
     # Task 4: trial questions in romanised Hindi.
+    "desh ke andar": "domestic", "desh ke bheetar": "domestic", "is waqt": "right now", "is samay": "right now",
+    "kitni lambi": "how long", "bheed": "queue", "videsh": "abroad", "bachhe": "child", "bachhon": "children", "bachche ka": "child", "beti ka": "daughter",
+    "chalegi": "work", "chal jayegi": "work", "chal jayega": "work", "chalti": "work", "chalta": "work",
+    "hat jayega": "deleted", "hat jayenge": "deleted", "hat jayegi": "deleted", "hatao": "delete", "hatau": "delete",
+    "badal": "change", "badalna": "change", "badalni": "change", "badlu": "change", "badal gaya": "changed",
+    "kholna": "open", "kholne": "open", "kholte": "open", "daalna": "add", "dalna": "add", "daalte": "add", "daalu": "add",
+    "dalu": "add", "jude": "associated", "juda": "associated", "lagana": "add", "lagega": "required", "lagegi": "required",
+    "jankari": "information", "jaankari": "information", "ijazat": "permission", "dikhana": "show", "dikhani": "show",
+    "dekhenge": "check", "dikhega": "visible", "dobara": "again", "phir se": "again", "wapas le": "revoke", "wapas lena": "revoke",
+    "rok": "stop", "rokna": "stop", "band karna": "stop", "badhega": "extended", "badhaya": "extended", "badhegi": "extended",
+    "kitna time": "how long", "kitna samay": "how long", "kitni": "how many", "kitne": "how many", "kaunsa": "which",
+    "judwa": "twins", "pehli baar": "introduced", "shuruaat": "introduced", "likha aa raha": "shows",
     "use karne ke fayde": "benefits", "istemal karne ke fayde": "benefits", "bhaag": "participate", "hissa": "participate", "banau": "create", "banaun": "create", "banaye": "create",
     "banana hai": "create", "jodu": "add", "jod sakta": "can add", "jod sakti": "can add", "jod sakte": "can add",
     "matlab": "meaning", "kyun": "why", "kyon": "why", "kyu": "why", "shuru": "start", "khatam hoga": "end",
@@ -445,6 +464,11 @@ HINDI_STOP = {"करता"} | set(
 _BETA_PHASE = re.compile(r"\b(?<=\bin )beta\b|\b(?<=\bas )beta\b|(?<=\()beta(?=\))|\bbeta(?=\s+(?:version|phase|test|stage|feature|trial|mode)\b)", re.I)
 
 
+# "labelled Beta": capitalised inside a sentence, or after a naming word, it is the product phase.
+_BETA_NAME = re.compile(r"(?<=[a-z,] )Beta\b(?! (?:ko|ka|ki|ke|bhi|jayega|hai)\b)|(?<=labelled )beta\b|(?<=labeled )beta\b|"
+                        r"(?<=marked )beta\b|(?<=called )beta\b|(?<=still )beta\b")
+
+
 def digits(text: str) -> str:
     text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) not in {"Cf", "Cs"} and (unicodedata.category(c) != "Cc" or c in "\n\r\t"))
     return "".join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in text)
@@ -466,7 +490,7 @@ _CONCEPTS = {True: _compiled(TERMS | HINGLISH), False: _compiled(TERMS)}
 def concepts(text: str, *, hinglish: bool = True) -> str:
     text = digits(text).replace("’", "'")
     text = "".join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in text)
-    text = _BETA_PHASE.sub("betatest", text)
+    text = _BETA_PHASE.sub("betatest", _BETA_NAME.sub("betatest", text))
     terms, pattern = _CONCEPTS[hinglish]
     return pattern.sub(lambda m: terms[m.group(0).lower()], text)
 

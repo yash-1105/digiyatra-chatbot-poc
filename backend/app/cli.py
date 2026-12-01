@@ -317,6 +317,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("file")
     ap.add_argument("--sha256", required=True, help="Full SHA-256 of the exact file that was reviewed")
     ap.add_argument("--approver", required=True, help="Real name/role of the person approving production use")
+    ap.add_argument("--basis", help="How the approval was given and what it covers (kept in the private manifest)")
     pc = sub.add_parser("export-production-corpus", help="Write the approved-only corpus (used for packaging)")
     pc.add_argument("--out", required=True)
     sub.add_parser("index")
@@ -411,7 +412,7 @@ def main(argv: list[str] | None = None) -> None:
 
         try:
             approve_source(settings.approval_manifest, settings.knowledge_raw_dir, args.file, args.sha256,
-                           args.approver, india_today())
+                           args.approver, india_today(), args.basis)
         except (OSError, KeyError, ValueError) as exc:
             sys.exit(f"Not approved: {exc}")
         print(f"{args.file}: approval by {args.approver} recorded. Run `python -m app.cli reindex` next. "

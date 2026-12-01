@@ -229,9 +229,14 @@ def test_primary_approval_needs_a_named_approver_of_the_exact_file(workspace):
         with pytest.raises(ValueError):
             approve_source(path, raw, NAME, today=date(2030, 3, 12), **bad)
     assert load_manifest(path).rule_for(NAME).status == "local_test"
-    approve_source(path, raw, NAME, sha, "Test Approver", date(2030, 3, 12))
+    with pytest.raises(ValueError, match="basis"):
+        approve_source(path, raw, NAME, sha, "Test Approver", date(2030, 3, 12), "short")
+    approve_source(path, raw, NAME, sha, "Test Approver", date(2030, 3, 12), "Synthetic approval for this test only")
     rule = load_manifest(path).rule_for(NAME)
     assert rule.status == "approved" and rule.primary.approval["approved_by"] == "Test Approver"
+    assert rule.primary.approval["basis"] == "Synthetic approval for this test only"
+    with pytest.raises(ValueError, match="awaiting approval"):  # a recorded approval cannot be overwritten
+        approve_source(path, raw, NAME, sha, "Someone Else", date(2030, 3, 13))
 
 
 def test_unapproved_primary_never_reaches_production(workspace):
@@ -560,6 +565,27 @@ def test_tiers_are_recorded_without_any_question_text(build, tmp_path):
     assert report["evidence_tiers"] == {"1": 1}
 
 
+def test_model_free_answers_are_counted_separately_from_ai_requests(build, tmp_path):
+    from sqlalchemy import select
+
+    from app.db.models import AIUsage
+
+    fake = FakeSarvam(lambda _: FakeSarvam.ok("Version 9.8.7 or above is required [S1]."))
+    with client_for(build(), tmp_path, fake) as client:
+        ask(client, "Is 6E 9001 eligible?", provider="novita")
+        ask(client, "hello", conversation_id="priority-free-2")  # no sources: not an answer
+        usage = client.app.state.ai_usage
+        with client.app.state.db.session() as s:
+            assert not list(s.scalars(select(AIUsage)))  # no call, tokens or cost recorded
+        by_provider = {p["provider"]: p for p in usage.report(7)["providers"]}
+        assert by_provider["novita"]["model_free_answers"] == 1 and by_provider["novita"]["requests"] == 0
+        assert by_provider["sarvam"]["model_free_answers"] == 0 and usage.report(7)["faq"] == []
+        assert not fake.requests
+        ask(client, "Which app version is required for the trial?", conversation_id="priority-free-3")
+        sarvam = next(p for p in usage.report(7)["providers"] if p["provider"] == "sarvam")
+    assert sarvam["requests"] == 1 and sarvam["model_free_answers"] == 0 and len(fake.requests) == 1
+
+
 def test_cached_answers_cannot_replace_the_primary_document(build, tmp_path):
     with client_for(build(), tmp_path, FakeSarvam()) as client:
         service = client.app.state.chat_service
@@ -618,3 +644,147 @@ def test_primary_text_does_not_change_the_other_tiers_scores(build):
     with_primary, without = build(), build(primary=False)
     assert [(h.chunk_id, h.score) for h in with_primary.search(question, 5)] == [
         (h.chunk_id, h.score) for h in without.search(question, 5)]
+
+
+# ------------------------------------------- general weaknesses found by the independent question set
+def test_spelling_tolerance_fixes_domain_words_and_leaves_ordinary_words_alone(build):
+    r = build()
+    assert r.correct("pasport verson for the triall") == "passport version for the trial"
+    assert r.correct("indgo flihgt from dehli") == "indigo flight from delhi"
+    for text in ("content refund lounge charge weather", "6E 9001 BOM", "मेरा पासपोर्ट"):
+        assert r.correct(text) == text
+    assert evidence(r, r.correct("which app verson is requird for the trial"))[1][0].tier == 1
+
+
+def test_corrected_text_is_only_used_for_matching(build, tmp_path):
+    fake = FakeSarvam(lambda _: FakeSarvam.ok("Version 9.8.7 or above is required [S1]."))
+    with client_for(build(), tmp_path, fake) as client:
+        assert ask(client, "which app verson for the trial?")["sources"][0]["source_tier"] == 1
+    assert "which app verson for the trial?" in fake.requests[0]["messages"][-1]["content"]
+
+
+def test_long_informal_trial_question_still_gets_related_evidence(build):
+    plan, hits = evidence(build(), "hello sir my cousin told me yesterday something about bringing the paper epassport "
+                                   "for the trial, honestly confused, kindly guide")
+    assert hits[0].tier == 1 and "Bring the paper ePassport" in " ".join(h.text for h in hits)
+    # A single word that only occurs inside an answer is still not evidence.
+    assert not build().plan("Does the trial include journeys by steam train with cheese?").used
+
+
+def test_synonyms_reach_the_right_record(build):
+    _, hits = evidence(build(), "My wife has a British passport, can she join the trial?")
+    assert any("foreign passport holders" in h.text for h in hits)
+
+
+@pytest.mark.parametrize("question,kind,flights", [
+    ("6e9001 bom-sin ok for the trial?", "listed", ["9001"]),
+    ("6 E 9001 mumbai to singapore trial me chalegi?", "listed", ["9001"]),
+    ("is 6E 9001 on the list", "listed", ["9001"]),
+    ("Air India Hyderabad to Delhi, is it in the trial?", "not_listed", []),
+    ("Is AI 555 from Hyderabad to Mumbai in the trial?", "not_listed", []),
+])
+def test_naming_a_flight_with_the_trial_is_an_eligibility_question(build, question, kind, flights):
+    facet, verdicts = kinds(build(), question)
+    assert facet.route.pure and [v.kind for v in verdicts] == [kind]
+    assert [x.flight for x in verdicts[0].rows] == flights
+
+
+def test_several_flights_are_each_checked_against_the_places_named(build):
+    _, verdicts = kinds(build(), "Are 6E 9001 from Mumbai to Singapore and 6E 9002 from Cochin to Doha on the trial list?")
+    assert [(v.kind, v.flight[1]) for v in verdicts] == [("listed", "9001"), ("listed", "9002")]
+
+
+def test_domestic_journey_is_never_covered_by_an_all_destinations_row(build, tmp_path):
+    with client_for(build(), tmp_path, FakeSarvam()) as client:
+        a = ask(client, "Is Air India from Hyderabad to Delhi in the ePassport trial?")
+    assert a["answer"].startswith("No. This is a domestic journey.") and "all direct" not in a["answer"]
+
+
+def test_questions_about_an_extension_also_consult_official_statements(build):
+    plan = build().plan("Will the international trial be extended?")
+    assert plan.facets[0].status == "partial"  # the dates alone cannot answer it
+    assert build().plan("When does the international trial end?").facets[0].status == "covered"
+
+
+def test_hinglish_and_comma_separated_questions_are_split():
+    assert len(split_facets("trial ka version kya hai, aur OTP ki dikkat kaise theek hogi?")) == 2
+    assert len(split_facets("which airlines are included, what if my phone dies, and can I upload an itinerary?")) == 3
+
+
+@pytest.mark.parametrize("question", ["इस वक्त मुंबई के प्रवेश द्वार पर भीड़ कितनी लंबी है?", "How long is the queue right now at Delhi?",
+                                      "Mumbai T2 par is waqt bheed kitni hai?"])
+def test_live_queue_questions_are_declined_in_every_language(build, tmp_path, question):
+    with client_for(build(), tmp_path, FakeSarvam()) as client:
+        assert ask(client, question)["status"] == "live_status"
+
+
+def test_named_beta_is_a_product_phase_and_a_son_stays_a_son():
+    from app.rag.query import normalize_query
+
+    for q in ("Why is it labelled Beta?", "The trial is called beta, why?"):
+        assert "son" not in normalize_query(q).split(), q
+    for q in ("mera beta saath jayega", "Beta ko kaise add karu", "mere Beta ko add karna hai"):
+        assert "son" in normalize_query(q).split(), q
+
+
+def test_unrecognised_hindi_words_are_not_a_complete_match(build):
+    from app.rag.tiers import question_terms, unknown_hindi
+
+    question = "ट्रायल वाला पासपोर्ट गुलाबी हाथी के साथ चलेगा?"
+    assert question_terms(question) and {"hi:गुलाबी", "hi:हाथी"} <= unknown_hindi(question)
+    assert build().plan(question).facets[0].status != "covered"
+
+
+def test_flight_details_spread_over_sentences_are_checked_together(build):
+    facet, verdicts = kinds(build(), "We go Mumbai to Singapore with number 6E-9001. Does the trial list include it?")
+    assert facet.route.pure and [(v.kind, v.flight[1]) for v in verdicts] == [("listed", "9001")]
+
+
+def test_after_the_window_a_current_official_statement_is_always_used(build):
+    r = build(official(9, EXTENSION["text"], published=EXTENSION["published"], expires=EXTENSION["expires"],
+                       starts=EXTENSION["starts"]), today="2030-05-10")
+    _, hits = evidence(r, "I was told the international trial closed in April. What about a journey in June?")
+    assert hits[0].tier == 2 and "31 August 2030" in hits[0].text
+
+
+def test_unclear_direction_is_never_decided_by_the_fixed_answer(build):
+    facet = analyse("Air India Hyderabad Mumbai flight, is it in the trial?")[0]
+    assert facet.route.unclear and not facet.route.pure
+    assert not analyse("Which IndiGo flights from Mumbai or Cochin are eligible?")[0].route.unclear
+    for question in ("Air India ki Hyderabad se Mumbai wali flight trial me hai?", "We fly back from Doha into Cochin on IndiGo, trial?"):
+        _, verdicts = kinds(build(), question)
+        assert [v.kind for v in verdicts][0] in ("not_listed", "arrival")
+
+
+def test_lasting_records_never_hide_that_the_trial_has_ended(build, tmp_path):
+    fake = FakeSarvam(lambda _: FakeSarvam.ok("Bring the paper ePassport for every check [S1]."))
+    with client_for(build(today="2030-05-01"), tmp_path, fake) as client:
+        lasting = ask(client, "Should I bring the paper ePassport?")
+        related = ask(client, "Flying on 3 May, can I use my ePassport credential with the trial?", conversation_id="ended-related-2")
+    assert "paper ePassport" in lasting["answer"] and "ended on 30 April 2030" in lasting["answer"]
+    assert "ended on 30 April 2030" in related["answer"]
+
+
+def test_claims_that_digi_yatra_is_only_domestic_get_the_current_summary(build):
+    for question in ("Is Digi Yatra only for flights inside India?", "My cousin says it is just for domestic flights, is that right?"):
+        plan, hits = evidence(build(), question)
+        assert hits[0].tier == 1 and "synthetic international trial" in hits[0].text, question
+
+
+def test_my_flight_without_details_asks_for_them_instead_of_live_status(build, tmp_path):
+    with client_for(build(), tmp_path, FakeSarvam()) as client:
+        assert "PNR" in ask(client, "will the international trial cover my flight")["answer"]
+
+
+def test_passage_relevance_is_remembered_per_index_without_changing_results(build):
+    from app.rag.query import intent_match
+
+    r = build(official(10, "Digi Yatra is available at selected airports.", published="2030-02-01", topic="general"))
+    questions = ("How do I reset the app when the turban check fails?", "Which airports currently support Digi Yatra?",
+                 "Is there a lounge near the gate?", "What is the cost of Digi Yatra?")
+    remembered = [[(h.chunk_id, h.score) for h in r.search(q, 5)] for q in questions for _ in range(2)]
+    assert r._relevance_cache and all(text in r._indexed_texts for _, text in r._relevance_cache)  # never a question
+    r._relevance = lambda intent, text: intent_match(intent, {"text": text})
+    assert remembered == [[(h.chunk_id, h.score) for h in r.search(q, 5)] for q in questions for _ in range(2)]
+    r.reload()
+    assert r._relevance_cache == {}  # removed knowledge cannot outlive its index

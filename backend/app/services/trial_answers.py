@@ -91,6 +91,9 @@ def _verdict(v: RouteVerdict, facet: Facet, locale: str, past: bool) -> tuple[st
                  "To check the documented list, tell me the airline, flight number, departure airport and destination. "
                  "Don't share your PNR or passport number."), [])
     if v.kind == "not_listed":
+        if facet.route.domestic:
+            return (no + ("यह घरेलू यात्रा है। ट्रायल केवल भारत से पात्र सीधी अंतरराष्ट्रीय उड़ानों के लिए है।" if hi else
+                          "This is a domestic journey. The trial covers only listed direct international flights from India.")), []
         if v.flight:
             lead = (f"{subject} दस्तावेज़ में दी गई ट्रायल सूची में नहीं है।" if hi else f"{subject} is not on the documented trial list.")
         elif v.airline:

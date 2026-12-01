@@ -18,10 +18,10 @@ from app.db.session import utcnow
 from app.rag.multilingual import concepts
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, connectivity_claim, normalize_query, pricing_claim, query_intent
 from app.rag.retriever import Plan, RetrievedChunk, Retriever
-from app.rag.tiers import COVERED, mentions_after
+from app.rag.tiers import COVERED, asks_extension, mentions_after
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 from app.security.grounding import ground_answer
-from app.security.guardrails import assess_input, check_output, pii_notice
+from app.security.guardrails import DOMAIN_TERMS, assess_input, check_output, pii_notice
 from app.services.analytics import AnalyticsService
 from app.services.answering import (
     general_system_prompt,
@@ -103,7 +103,7 @@ _DECLINE = re.compile(
 _FOLLOW_UP = re.compile(
     r"(?i)^(and|also|what about|how about|then|so|but|ok|okay|sorry|aur|toh|और|तो)\b|"
     r"\b(it|this|that|they|them|their|she|he|her|him|those|these|there|same|above|too|ye|yeh|isko|iske|iska|unhe|unko|"
-    r"wo|woh|instead|meant)\b|(?:^|\s)(यह|इसे|इसके|इसका|इसको|उन्हें|उनको|वह|वे)(?=\s|$|[?।])"
+    r"wo|woh|usse|usi|uska|uske|isse|instead|meant)\b|(?:^|\s)(यह|इसे|इसके|इसका|इसको|उन्हें|उनको|वह|वे|उससे|उसी|ऐसा|इससे)(?=\s|$|[?।])"
 )
 
 
@@ -376,7 +376,9 @@ class ChatService:
     def _plan(self, question: str, history: list[Turn]) -> Plan:
         """Stage 1 of the retrieval. Shared by every provider; local and deterministic."""
         previous = [t.content for t in history if t.role == "user"][-3:]
-        return self.d.retriever.plan(question, previous, follow_up=bool(previous) and _is_follow_up(question))
+        previous = [self.d.retriever.correct(p) for p in previous]
+        return self.d.retriever.plan(self.d.retriever.correct(question), previous,
+                                     follow_up=bool(previous) and _is_follow_up(question))
 
     async def _supplements(self, plan: Plan) -> dict[int, RetrievedChunk]:
         """Reviewed tier 2 statements for the open parts of a question (bounded database reads)."""
@@ -386,13 +388,17 @@ class ChatService:
         for i in plan.open:
             facet = plan.facets[i]
             topic = supplemental_topic(facet.text, query_intent(facet.text))
-            if topic is None or (topic == TRIAL_TOPIC and (facet.scope != "trial" or plan.hits[i])):
+            primary = self.d.retriever.primary
+            extension = asks_extension(facet.text) or bool(
+                primary and primary.ends and facet.scope == "trial" and mentions_after(facet.text, primary.ends))
+            if extension and facet.scope == "trial":
+                topic = TRIAL_TOPIC
+            if topic is None or (topic == TRIAL_TOPIC and (facet.scope != "trial" or (plan.hits[i] and not extension))):
                 continue
             try:
                 with anyio.move_on_after(0.35):
                     chunk, _ = await anyio.to_thread.run_sync(self.d.knowledge.lookup, topic, abandon_on_cancel=True)
-                    primary = self.d.retriever.primary
-                    if chunk and (topic != TRIAL_TOPIC or (primary and primary.covers(facet, chunk.text) >= COVERED)):
+                    if chunk and (topic != TRIAL_TOPIC or extension or (primary and primary.covers(facet, chunk.text) >= COVERED)):
                         found[i] = chunk
             except Exception as exc:  # noqa: BLE001 - ordinary staged retrieval continues
                 log.warning("supplemental lookup failed error=%s", type(exc).__name__)
@@ -425,6 +431,7 @@ class ChatService:
         prev_user = next((t.content for t in reversed(history) if t.role == "user"), None)
         classify_text = normalize_query(a.redacted_text if not (prev_user and _is_follow_up(a.redacted_text)) else f"{prev_user} {a.redacted_text}")
         cache_outcome, answer, hits = "disabled", None, []
+        model_free = False
         if self.d.settings.faq_cache_enabled:
             key = faq_key(req.message)
             if not self.d.faqs:
@@ -456,6 +463,8 @@ class ChatService:
                 self.d.conversations.append(req.conversation_id, a.redacted_text, _strip_markers(resp.answer))
             else:
                 resp = await self._handle(req)
+                # Sourced, but no model produced it (flight list, closed trial, dated airport count).
+                model_free = resp.model is None and bool(resp.sources)
             resp = self._recommend_video(req, a, resp)
             if a.pii_types:
                 # Tell the browser what may be persisted: the server-side redaction, never the raw text.
@@ -475,6 +484,12 @@ class ChatService:
             except Exception as exc:  # noqa: BLE001
                 log.warning("knowledge gap write failed error=%s", type(exc).__name__)
         await self._faq_metric(req, cache_outcome, started)
+        if model_free and self.d.usage:
+            try:
+                await run_in_threadpool(self.d.usage.record_model_free, req.provider, req.locale,
+                                        int((time.perf_counter() - started) * 1000))
+            except Exception as exc:  # noqa: BLE001 - accounting must not break responses
+                log.warning("model-free metric failed error=%s", type(exc).__name__)
         used_tiers = ",".join(str(t) for t in sorted({s.source_tier for s in resp.sources})) or None
         await self._record(req, resp.message_id, asked_at, classify_text, resp.status, len(resp.sources),
                            bool(a.pii_types), started, used_tiers)
@@ -507,7 +522,9 @@ class ChatService:
         a = assess_input(req.message)
         notices: list[str] = [pii_notice(a.pii_types)] if a.pii_types else []
         question = a.redacted_text
-        intent = query_intent(question)
+        # Matching tolerates spelling mistakes; the provider and the conversation keep the passenger's own words.
+        lookup = self.d.retriever.correct(question)
+        intent = query_intent(lookup)
         focus, guidance = qwen_answer_focus(question, intent) if req.provider == "novita" else ("", "")
         reason = "answered"
         hits: list[RetrievedChunk] = []
@@ -551,7 +568,7 @@ class ChatService:
         if a.greeting:
             reason = "greeting"
             return done(self._response(req, MSG_GREETING, "greeting", notices=notices))
-        normalized = normalize_query(question)
+        normalized = normalize_query(lookup)
         gate_status = (
             self.d.knowledge and re.search(r"\bgates?\b|गेट", normalized)
             and re.search(r"\b(?:now|today|abhi|aaj)\b|अभी|आज", normalized)
@@ -572,7 +589,7 @@ class ChatService:
         general = general_topic(question, qwen=req.provider == "novita") if s.general_knowledge_enabled and not a.pii_types else None
         # Tier 1 (or newer official evidence replacing it) answers at least one part of the question.
         tiered = bool((plan.used or plan.expired or listed) and not general and not a.action_request)
-        topic_key = None if tiered else supplemental_topic(question, intent)
+        topic_key = None if tiered else supplemental_topic(lookup, intent)
         if self.d.knowledge and topic_key and not a.pii_types and not a.action_request:
             try:
                 with anyio.move_on_after(0.35):
@@ -637,20 +654,20 @@ class ChatService:
                 reason = "allowlisted_general_definition"
                 return done(await self._general_answer(req, topic, notices))
 
-        retrieval_query = question
+        retrieval_query = lookup
         prev_user = next((t.content for t in reversed(history) if t.role == "user"), None)
         if prev_user and _is_follow_up(question):
             previous = [t.content for t in history if t.role == "user"][-3:]
             # Explicit new subjects take precedence over stale conversational anchors.
-            if not query_intent(question) or query_intent(question) == "aadhaar_requirement":
-                retrieval_query = " ".join([*previous, question])
+            if not intent or intent == "aadhaar_requirement":
+                retrieval_query = " ".join([*previous, lookup])
 
         bounded_history = limited_history(history, s.history_token_budget, s.max_history_turns)
         discarded = history[:len(history) - len(bounded_history)]
         old_topics = list(dict.fromkeys(query_intent(t.content) for t in discarded if t.role == "user"))
         summary = "; ".join([self.d.conversations.summary(req.conversation_id),
                              *(INTENT_TERMS[t] for t in old_topics[-4:] if t)])
-        if summary and _is_follow_up(question) and not query_intent(question):
+        if summary and _is_follow_up(question) and not intent:
             retrieval_query = summary + " " + retrieval_query
         # A trial question the document does not answer must not fall back to domestic-only rules.
         search = partial(self.d.retriever.retry_search if retrieval_retry else self.d.retriever.lower,
@@ -679,10 +696,11 @@ class ChatService:
             candidates = self.d.retriever.complete(plan, await self._supplements(plan), s.retrieval_top_k)
             if retrieval_retry:  # the first evidence was not enough: continue down the tiers
                 have = {c.chunk_id for c in candidates}
-                candidates += [c for c in self.d.retriever.lower(question, s.context_top_k, facet=plan.facets[0])
+                candidates += [c for c in self.d.retriever.lower(lookup, s.context_top_k, facet=plan.facets[0])
                                if c.chunk_id not in have]
             hits = select_context(candidates, s.rag_expanded_context_token_budget if len(plan.facets) > 1 or retrieval_retry
-                                  else s.context_token_budget, max(s.context_top_k, len(plan.facets)) + retrieval_retry)
+                                  else s.context_token_budget, max(s.context_top_k + any(f.status != "covered" or len(h) > 1 for f, h in zip(
+                                      plan.facets, plan.hits.values())), len(plan.facets)) + retrieval_retry)
         elif trial:
             candidates = hits = [supplemental]
         elif s.rag_context_optimization_enabled:
@@ -718,9 +736,10 @@ class ChatService:
         if any(not any(re.search(rf"(?i)\b{term}\b", h.text) for h in hits)
                for term in ("nfc", "lounge") if re.search(rf"(?i)\b{term}\b", question)):
             return await insufficient("unsupported_named_subject", top)
-        if not hits or (not a.domain_related and not query_intent(retrieval_query) and top < 0.35):
-            status = "insufficient_evidence" if a.domain_related else "out_of_scope"
-            msg = MSG_INSUFFICIENT if a.domain_related else MSG_OUT_OF_SCOPE
+        on_topic = a.domain_related or tiered or bool(DOMAIN_TERMS.search(normalized))
+        if not hits or (not on_topic and not query_intent(retrieval_query) and top < 0.35):
+            status = "insufficient_evidence" if on_topic else "out_of_scope"
+            msg = MSG_INSUFFICIENT if on_topic else MSG_OUT_OF_SCOPE
             if a.action_request:
                 notices.append(NOTICE_NO_ACTIONS)
             if status == "insufficient_evidence":
@@ -883,7 +902,8 @@ class ChatService:
         if tiered and primary and primary.starts and primary.ends:
             if any(c.extra.get("historical") for c in cited_chunks):
                 checked.text = history_note(primary.starts, primary.ends, req.locale) + "\n\n" + checked.text
-            elif plan.expired:  # another part of the question was about the closed trial
+            elif not window_open and any(f.scope == "trial" for f in plan.facets) and not any(
+                    f.status == "superseded" for f in plan.facets):  # includes answers from lasting records
                 checked.text += "\n\n" + ended_note(primary.ends, req.locale)
             elif (mentions_after(question, primary.ends) and not any(f.status == "superseded" for f in plan.facets)
                   and any(f.scope == "trial" for f in plan.facets)):

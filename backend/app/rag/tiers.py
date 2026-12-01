@@ -18,12 +18,14 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from app.rag.embeddings import tokenize
+from app.rag.multilingual import HINDI_STOP
 from app.rag.query import evidence_tokens, normalize_query
 from app.rag.routes import RouteQuery, RouteTable, parse_route_query
 
 POLICY_VERSION = "2026-12-01-v1"  # part of the cache key: changing priority rules invalidates cached answers
 MAX_FACETS = 3
 
+RELATED_WEIGHT = 1.6  # matched term weight (about one specific word) a trial record needs to be evidence
 COVERED = 0.55        # share of the facet's (weighted) terms a record must cover to answer it alone
 COVERED_SCORE = 0.45  # … combined with how well the record's own heading fits
 RELATED = 0.40        # below this coverage a primary record is not evidence at all
@@ -51,18 +53,46 @@ _STRONG = re.compile(r"\binternational(?!\s+airport\b)|\babroad\b|\boverseas\b|\
 _DOMESTIC = re.compile(r"\bdomestic\b|\bwithin india\b|\binside india\b")
 _QUESTION_WORD = (r"(?:how|what|where|which|when|why|who|can|could|is|are|do|does|will|should|"
                   r"kya|kaise|kahan|kab|kitn[ea]|kaun\w*|क्या|कैसे|कहाँ|कहां|कब|कितने|कितना|कौन\w*|किन)")
-_JOIN = re.compile(rf"(?<=[?!।])\s+|\s*(?:[,;]\s*|\s)(?:and|also|aur|और|तथा)\s+(?=(?:(?:currently|also|then|abhi|अभी|फिर|phir)\s+)?{_QUESTION_WORD}(?:\s|$))", re.I)
+_JOIN = re.compile(rf"(?<=[?!।])\s+|\s*,\s*(?:and|also|aur|और|तथा)\s+|\s*,\s+(?={_QUESTION_WORD}\s)|\s*(?:[,;]\s*|\s)(?:and|also|aur|और|तथा)\s+(?=(?:(?:currently|also|then|abhi|अभी|फिर|phir)\s+)?{_QUESTION_WORD}(?:\s|$))", re.I)
 _ASKS = re.compile(rf"\?|(?<!\w){_QUESTION_WORD}(?!\w)", re.I)
 # The travel date (or the question itself) lies after a closed window, or asks about a continuation.
 _AFTER = re.compile(r"\bafter (?:the )?(?:(?:trial|pilot|beta)\b|(?:31(?:st)?\s+)?dec\w*|dec\w*\s+31)|\bextend\w*|\bextension\b|\bcontinu\w*|"
                     r"\bnext year\b|\bonce the trial\b|\bpost[- ]trial\b|\bdec\w*(?:\s+\d{4})?\s+(?:ke baad|के बाद|के after)")
 _PAST = re.compile(r"\b(?:was|were|did|had)\b|\bduring the\b.{0,45}\btrial\b|\b(?:previous|earlier|past|last year|completed)\b|"
                    r"(?<!\w)(?:था|थी|थे|tha|thi|the|हुआ था)(?=\s*[?.।]|$)")
-_PRONOUN = re.compile(r"\b(?:it|this|that|them|its|isko|ise|ye|yeh|iska|iske|uska)\b|(?<!\w)(?:यह|इसे|इसका|इसको|इसके)(?!\w)")
+_MONTH_NAMES = "january|february|march|april|may|june|july|august|september|october|november|december"
+# "Is Digi Yatra only for flights inside India?" asks about the international trial.
+_ONLY_DOMESTIC = re.compile(r"\b(?:only|just|strictly|solely|limited to|restricted to)\b[^.?!,;।]{0,25}\b(?:domestic|(?:inside|within) india)\b|"
+                            r"\b(?:domestic|(?:inside|within) india)\b[^.?!,;।]{0,15}\bonly\b")
+
+
+def only_domestic_claim(text: str) -> bool:
+    return bool(_ONLY_DOMESTIC.search(normalize_query(text))) and not asks_credentials(text)
+
+
+_PRONOUN = re.compile(r"\b(?:it|this|that|them|its|usse|usi|uska|uske|isse|unka|unko|wo|woh|wahi|isko|ise|ye|yeh|iska|iske|uska)\b|(?<!\w)(?:यह|इसे|इसका|इसको|इसके|उससे|उसी|उसका|ऐसा|इससे)(?!\w)")
 _NOW = re.compile(r"\b(?:today|now|right now|current(?:ly)?|tomorrow|still)\b")
 
 # Trial wording (after the shared Hindi/Hinglish normalisation) mapped to one canonical term each.
+_NATIONALITY = (r"(?:british|american|us|uk|canadian|australian|german|french|nepali|nepalese|bangladeshi|sri lankan|chinese|"
+                r"japanese|korean|russian|european|african|singaporean|emirati|malaysian|thai|non[- ]?indian)")
 _PHRASES = [(re.compile(p), r) for p, r in (
+    (rf"\b{_NATIONALITY}\s+(?:passports?|citizens?|nationals?|nationality)\b", " foreign epassport "),
+    (r"\b(?:passport control|emigration|border (?:officers?|checks?))\b(?:\s+officers?)?", " immigration "),
+    (r"\b\d{1,2}[- ]?(?:years?|yrs?|months?|saal|sal|साल)(?:[- ]?old|\s+(?:ka|ki|ke|का|की|के))\b", " minor "),
+    (r"\b(?:hard cop(?:y|ies)|(?:actual|paper|real|original)\s+(?=(?:e[- ]?)?passports?))", " physical "),
+    (r"\b(?:runs? out|running out|valid (?:till|until|up to)|good (?:till|until))\b", " expiry "),
+    (r"\b(?:have|need|got|forced) to (?:use|take) (?:digi yatra|it|this)\b|\bmust (?:i|we|you) use\b", " mandatory "),
+    (r"\b(?:normal|regular|manual|usual|ordinary|general) (?:queues?|lines?|counters?|process(?:es)?|way|route|entry)\b",
+     " regular process voluntary "),
+    (r"\b(?:chang(?:e|ed|ing) (?:my|our) mind|back out|pull out|take (?:it )?back)\b", " stop "),
+    (r"\b(?:start(?:s|ed)? boarding|when boarding|(?:get(?:ting)? on|board(?:ing)?) the (?:plane|flight|aircraft)|final gate)\b",
+     " boardinggate "),
+    (r"\b(?:security (?:check|line|queue|screening|gate|area)|cisf|frisking)\b", " security presha "),
+    (r"\b(?:airline|check[- ]?in) (?:counters?|desks?|staff|people)\b", " airline counter document check "),
+    (r"\b(?:back ?packs?|hand ?bags?|no check[- ]?in (?:bags?|baggage|luggage))\b", " cabin baggage "),
+    (r"\b(?:chip|gold|golden) (?:symbol|logo|mark)\b", " chip symbol "),
+    (r"\b(?:write to|reach out to|get in touch with)\b", " contact "),
     (r"\b(?:e[- ]?)?passports?\b", " epassport "),
     (r"(?:\bwithout|\b(?:do|does) not have|\bdon't have|\bdoesn't have|\bnot having|\bno)\s+(?:an?\s+|any\s+)?(?:valid\s+)?"
      r"(?:chip(?:[- ]enabled)?\s+)?epassport", " without epassport "),
@@ -87,23 +117,23 @@ _GROUPS = {
     "start": "start starts begin begins launch commence",
     "expiry": "expiry expire expires expired validity",
     "foreign": "foreign foreigner foreigners nri oci",
-    "reject": "reject rejected rejection declined refused",
+    "reject": "reject rejected rejection declined refused denied",
     "acknowledgement": "acknowledgement acknowledgment acknowledge acknowledged acknowledges confirmation confirmed",
     "journeytype": "transit transits transfer transfers connecting layover stopover arrival arrivals arriving arrive inbound",
     "baggage": "baggage luggage bag bags",
     "support": "support email mail contact helpdesk complaint feedback",
     "issue": "issue issues problem problems error errors trouble",
-    "delete": "delete deleted deletes deletion erase erased purge purged remove removed",
-    "store": "store stored storage save saved kept keep retain retained",
+    "delete": "delete deleted deletes deletion erase erased purge purged remove removed wipe wiped wipes",
+    "store": "store stored storage save saved kept keep retain retained server cloud",
     "share": "share shared sharing send sent",
-    "notification": "notification notifications alert alerts",
+    "notification": "notification notifications alert alerts popup",
     "timeline": "timeline stages progress",
     "eligible": "eligible eligibility participate participating participation join qualify allowed",
     "create": "create creating make generate add adding setup enrol enroll register registration upload",
     "chip": "chip chips chipped",
     "carry": "carry bring",
     "physical": "physical original printed paper",
-    "stop": "stop revoke withdraw cancel quit opt",
+    "stop": "stop revoke withdraw withdrawn cancel quit opt undo",
     "optout": "optout",
     "check": "check checks checking verification verify",
     "phone": "phone phones mobile smartphone device",
@@ -188,7 +218,23 @@ _AVAILABILITY = set(tokenize("work works working support supports supported avai
                              "kaam run runs introduced")) | {"available", "support", "eligible", "start"}
 
 
+_DEVANAGARI = re.compile(r"[\u0900-\u0963\u0971-\u097f]{2,}")
+_HINDI_FILLER = HINDI_STOP | frozenset(
+    "मैं मुझे मुझको मेरा मेरी मेरे हम हमें हमारा हमारी हमारे आप आपका आपकी तुम वो वह वे ये यह इन उन उसे इसे जो जिस जिसे किसी कोई कुछ "
+    "रहा रही रहे हूँ हूं हुआ हुई गया गयी गई गए जाना जाने जाए जाऊँ जाएगा जाएगी जाएंगे पड़ेगा पड़ेगी पड़ता पड़े लेना लेने लूँ दूँ देना देने "
+    "आना आने आता आती आएगा आएगी बार बात बताइए बताओ बताएं कृपया अगर मगर लेकिन इसलिए क्योंकि जैसे वैसे ऐसे वाला वाली वाले सब बस ज़रा "
+    "थोड़ा बहुत अच्छा ठीक सही मतलब शायद वहीं यहीं यहाँ वहाँ उसमें इसमें उसका इसका उनका अपना अपनी अपने करूँ करना करने करके करनी "
+    "कराने बनाई बनाया बना लिए साथ बिना तक बाद पहले फिर अब जब तब तो ही भी न ना हाँ जी सर मैडम नमस्ते हैं हो है था थी थे होगा होगी".split())
+
+
+def unknown_hindi(text: str) -> set[str]:
+    """Hindi content words nothing recognised. They count as unmatched instead of silently disappearing."""
+    return {f"hi:{w}" for w in _DEVANAGARI.findall(normalize_query(text)) if w not in _HINDI_FILLER and len(w) >= 3}
+
+
 def question_terms(text: str) -> set[str]:
+    if only_domestic_claim(text) and not parse_route_query(text).specific:
+        return set()  # answered by the document's own summary
     own, tags = terms(text), question_tags(text)
     if not tags and own <= _AVAILABILITY and not re.search(r"\b(?:when|who|which|how)\b", normalize_query(text)):
         return set()  # answered by the document's own summary (see PrimaryKnowledge._general)
@@ -250,10 +296,63 @@ class Match:
     score: float
     heading: float                # two-way similarity between the question and the record's heading
     exact: float = 0.0            # full-sentence similarity (every word counts)
+    known: float = 0.0            # coverage counting only words the primary document itself uses
+    weight: float = 0.0           # absolute weight of the matched terms
+    matched: int = 0              # number of distinct matched terms
+    missing: frozenset[str] = frozenset()  # subjects the knowledge base knows about that this record does not address
+
+
+def place_and_airline_names() -> set[str]:
+    from app.rag.routes import AIRLINES, AIRPORTS
+
+    return {n for name, _, _, more in AIRPORTS.values() for n in (name.lower(), *more)} | {
+        name.lower() for name, _, _ in AIRLINES.values()} | {name for _, hindi, _, _ in AIRPORTS.values() for name in hindi.split()}
+
+
+# Ordinary words that must never be "corrected" into a similar domain word (e.g. content -> consent).
+EVERYDAY_WORDS = frozenset(
+    "about above across after again against almost along already also although always among another answer anyone anything around "
+    "because become before behind being below better between beyond brother called cannot carrier change charge cheap choose clear "
+    "close coming content could country couple course daughter direct doing double during either enough entire every everyone "
+    "everything except explain family father fellow figure final first flying follow friend given going happen happened having "
+    "health heard holiday hours house however husband inside instead journey known large later least leave letter little living "
+    "longer looking making matter maybe meant middle might minute moment month mother moving myself never night nothing notice "
+    "offer office older other others outside parent party pending people person place plane please point print quite rather "
+    "ready really reason refund refuse regular related right school second section seems several should simple since single "
+    "sister small someone something sometimes sorry sound staff stand start still story strange student taking tell thank their "
+    "there these thing things think those though three through ticket today together tomorrow tonight travel trying under "
+    "understand unless until using usual various waiting walking wanted weather weekend where whether which while whole whose "
+    "within without woman wonder working world worried worry would writing wrong years yesterday yourself".split())
+
+
+# Travel words that are always worth correcting towards, whatever the indexed documents repeat.
+CORE_WORDS = frozenset(
+    "flight flights airport airports airline airlines passport passports boarding terminal eligible eligibility international "
+    "domestic registration register version notification notifications credential credentials aadhaar digilocker selfie "
+    "immigration baggage download upload support address consent privacy children document documents departure "
+    "status rejected pending mandatory compulsory security".split())
+
+
+def asks_credentials(text: str) -> bool:
+    """Is the question about WHICH identity documents are accepted? (Not a name mismatch, a linking
+    problem, or a correction such as "not Aadhaar, I meant DigiLocker".)"""
+    q = normalize_query(text)
+    if re.search(r"\b(?:names?|match\w*|mismatch\w*|spelling|link\w*|otp|photo|digilocker|meant|sorry)\b", q):
+        return False
+    return bool(re.search(r"\b(?:driving licen[cs]e|licen[cs]e|which (?:id|identity|documents?)|other (?:id|identity|documents?)|"
+                          r"without aadhaar|aadhaar\b.{0,20}\b(?:mandatory|compulsory|required|necessary)|"
+                          r"(?:mandatory|compulsory|required|necessary)\b.{0,20}\baadhaar)\b", q))
+
+
+def asks_extension(text: str) -> bool:
+    """Does the question ask whether the window was, or will be, extended or widened?"""
+    return bool(re.search(r"\bguarante\w*|\bextend\w*|\bextension\b|\broll ?out\b|\bwider\b|\bpermanent\w*", normalize_query(text)))
 
 
 def scope_of(text: str, route: RouteQuery) -> Scope:
     q = normalize_query(text)
+    if only_domestic_claim(text) and not route.specific:
+        return "trial"
     if _DOMESTIC.search(q) and not _STRONG.search(q) and not route.foreign_place and not route.flights:
         return "domestic"
     if _TRIAL.search(q) or route.foreign_place or route.flights or (
@@ -266,7 +365,14 @@ def scope_of(text: str, route: RouteQuery) -> Scope:
 
 def mentions_after(text: str, until: str) -> bool:
     """Does the question concern a date after ``until`` (ISO), or a continuation of the window?"""
+    from app.rag import clock
+
     q = normalize_query(text)
+    today = clock.india_today()
+    for name in re.findall(rf"\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+|in |next )({_MONTH_NAMES})\b(?!\s+20\d\d)", q):
+        month = [m[:3] for m in _MONTH_NAMES.split("|")].index(name[:3]) + 1
+        if f"{today.year + (month < today.month)}-{month:02d}" > until[:7]:  # the next time that month comes round
+            return True
     years = [int(y) for y in re.findall(r"\b(20[2-4]\d)\b", q)]
     return bool(_AFTER.search(q)) or any(y > int(until[:4]) for y in years)
 
@@ -298,7 +404,10 @@ def analyse(question: str, previous: list[str] | None = None, follow_up: bool = 
     last_route = next((r for p in reversed(previous) if (r := parse_route_query(p)).specific), None)
     last_scope = next((s for p in reversed(previous) if (s := scope_of(p, parse_route_query(p))) != "neutral"), "neutral")
     facets = []
-    for text in split_facets(question):
+    whole = parse_route_query(question)
+    # The places and the flight number may be spread over several sentences. A question only about list membership stays in one piece.
+    single = whole.pure and bool(whole.flights) and not whole.domestic
+    for text in [question] if single else split_facets(question):
         route = parse_route_query(text)
         short = len(text.split()) <= 8
         if (follow_up or short) and last_scope == "trial" and not route.eligibility:
@@ -344,6 +453,9 @@ class PrimaryKnowledge:
         docs = [h | b for h, b in zip(self._heads, self._bodies)] + [{_CANON.get(t, t) for t in d} for d in other_tokens]
         df = Counter(t for d in docs for t in d)
         n = len(docs)
+        self._position = {c["record_id"]: i for i, c in enumerate(self.records)}
+        self.domestic_rule = next((c for c in self.records if DOMESTIC_RULE.search(c["text"])), None)
+        self._vocabulary = set().union(*self._heads, *self._bodies)
         self._idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
         self._unseen = math.log(1 + n / 2) * 0.75  # names and typos should not decide the match alone
 
@@ -355,12 +467,15 @@ class PrimaryKnowledge:
         own = question_terms(facet.text)
         if not own and not facet.context:
             return self._general(facet)
+        if own and not any(t.startswith("tag:") for t in own):
+            own |= unknown_hindi(facet.text)
         context = question_terms(facet.context) - own if facet.context else set()
         if not own and context:
             own, context = context, set()
         if not own:
             return self._general(facet)
         words = set(re.findall(r"\w+", normalize_query(facet.text)))
+        understood = self._w(own & self._vocabulary)
         out = []
         for chunk, head, body, full in zip(self.records, self._heads, self._bodies, self._words):
             coverage = (self._w(own & head) + 0.85 * self._w((own & body) - head)) / self._w(own)
@@ -370,20 +485,33 @@ class PrimaryKnowledge:
             # An earlier question only helps to choose between records; it never adds requirements.
             related = self._w(context & (head | body)) / self._w(context) if context else 0.0
             exact = len(words & full) / len(words | full)
+            weight = coverage * self._w(own)
+            known = weight / understood if understood else 0.0
             out.append(Match(chunk, coverage, 0.55 * coverage + 0.25 * heading + 0.20 * precision + 0.15 * related,
-                             heading, exact))
+                             heading, exact, known, weight + 0.15 * self._w(context & (head | body)),
+                             len(own & (head | body)) + bool(context & (head | body)),
+                             frozenset(t for t in own - head - body if t in self._idf)))
         out.sort(key=lambda m: (round(m.score, 6), m.chunk["chunk_id"]), reverse=True)
         return out
+
+    def complement(self, facet: Facet, lead: Match) -> list[Match]:
+        """One more record for subjects the lead leaves out ("is Aadhaar mandatory for the trial?")."""
+        gap = lead.missing & self._vocabulary
+        if not gap:
+            return []
+        found = [(self._w(gap & head), m) for m in self.rank(facet)
+                 if m.chunk is not lead.chunk and (head := self._heads[self._position[m.chunk["record_id"]]]) & gap]
+        return [max(found, key=lambda x: (x[0], x[1].score, x[1].chunk["chunk_id"]))[1]] if found else []
 
     def _general(self, facet: Facet) -> list[Match]:
         """ "What is DY-IPT?" / "Can I use Digi Yatra for international flights?": nothing beyond the topic
         itself is asked, so a near-identical heading answers it, else the document's own summary."""
         asked = terms(facet.text, keep_ignored=True) - {"digi", "yatra"}
-        if facet.scope != "trial" or not asked:
+        if facet.scope != "trial" or not (asked or only_domestic_claim(facet.text)):
             return []
         out = []
         for chunk, head in zip(self.records, self._full_heads):
-            heading = self._w(asked & head) / self._w(asked | head)
+            heading = self._w(asked & head) / (self._w(asked | head) or 1.0)
             if chunk is self.summary:
                 out.append(Match(chunk, 1.0, 0.9, 1.0))
             elif re.search(r"^what (?:is|are)\b", normalize_query(facet.text)) and asked <= head:
@@ -413,6 +541,9 @@ class PrimaryKnowledge:
 _LEGACY_INTERNATIONAL = re.compile(
     r"\bonly for domestic\b|\bdomestic flights? only\b|\be-?passports?\b.{0,80}\broadmap\b|\broadmap\b.{0,80}\be-?passport|"
     r"\bprocessing international passengers\b|\bdoes not (?:support|work on) international\b", re.I | re.S)
+# "Other IDs may come later" predates the domestic credentials the primary document lists as supported.
+_LEGACY_IDS = re.compile(r"\bother id options\b.{0,60}\bfuture\b", re.I | re.S)
+DOMESTIC_RULE = re.compile(r"\bdomestic digi yatra journeys?\b.{0,60}\bcredentials?\b", re.I | re.S)
 _AIRPORT_LIST = re.compile(r"(?m)^\d+\.\s*\([A-Z]{3}\)")
 
 
@@ -421,6 +552,8 @@ def legacy_claims(chunk: dict) -> set[str]:
     found = set()
     if _LEGACY_INTERNATIONAL.search(chunk["text"]):
         found.add("international_scope")
+    if _LEGACY_IDS.search(chunk["text"]):
+        found.add("credential_options")
     if _AIRPORT_LIST.search(chunk["text"]) and "currently support" in (chunk.get("question") or "").lower():
         found.add("airport_count")
     return found

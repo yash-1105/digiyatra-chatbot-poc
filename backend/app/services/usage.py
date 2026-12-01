@@ -13,6 +13,8 @@ from app.config import Settings
 from app.db.models import AIUsage, FAQUsage
 from app.db.session import Database, utcnow
 
+MODEL_FREE = "model_free"
+
 
 def estimate_tokens(text: str) -> int:
     """Conservative UTF-8 byte budget, not an exact multilingual provider tokenizer."""
@@ -104,12 +106,19 @@ class UsageService:
             s.add(FAQUsage(occurred_at=utcnow(), provider=provider, locale=locale,
                            outcome=outcome, latency_ms=latency_ms))
 
+    def record_model_free(self, provider, locale, latency_ms):
+        """A sourced answer produced without any model call: no tokens and no cost. It is not an AI request,
+        so it never goes into ``ai_usage`` (older versions would count every row there as one)."""
+        self.record_faq(provider, locale, MODEL_FREE, latency_ms)
+
     def report(self, days: int) -> dict:
         # ponytail: bounded reporting window, SQL aggregates if volume outgrows this small POC.
         start = utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
         with self.db.session() as s:
             rows = list(s.scalars(select(AIUsage).where(AIUsage.occurred_at >= start)))
-            faqs = list(s.scalars(select(FAQUsage).where(FAQUsage.occurred_at >= start)))
+            telemetry = list(s.scalars(select(FAQUsage).where(FAQUsage.occurred_at >= start)))
+        faqs = [r for r in telemetry if r.outcome != MODEL_FREE]
+        model_free = Counter(r.provider for r in telemetry if r.outcome == MODEL_FREE)
         providers = []
         for provider, model in [("sarvam", "sarvam-105b"), ("anthropic", "claude-haiku-5-5"),
                                 ("novita", NovitaChatClient.model)]:
@@ -124,6 +133,7 @@ class UsageService:
                     requests=len(upstream),
                     cache_hits=sum(r.status == "cache" for r in group)
                     + sum(r.provider == provider and r.outcome == "hit" for r in faqs),
+                    model_free_answers=model_free[provider],
                     errors=sum(r.status == "error" for r in group),
                     input_tokens=sum(r.input_tokens for r in group),
                     output_tokens=sum(r.output_tokens for r in group),

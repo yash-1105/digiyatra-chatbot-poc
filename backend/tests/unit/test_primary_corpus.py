@@ -92,7 +92,8 @@ def test_every_faq_is_retrieved_in_every_wording(retriever, case, variant):
     assert case["record"] in ids(hits) and hits[0].tier == 1
     # Named trial questions need nothing but the primary document.
     if all(f.scope == "trial" for f in analyse(question)):
-        assert {h.tier for h in hits} == {1} and len(hits) <= 2 * len(analyse(question))
+        assert {h.tier for h in hits} == {1}
+        assert len(hits) <= 2 * len(analyse(question)) + 1  # an uncertain match also gets the document summary
 
 
 FOLLOW_UPS = [c for c in CASES["faqs"] if "follow_up" in c]
@@ -164,6 +165,38 @@ def test_questions_about_later_dates_get_the_trial_dates(retriever, question):
     _, hits = evidence(retriever, question)
     assert hits[0].extra["record_id"] == retriever.primary.window_record["record_id"]
     assert mentions_after(question, retriever.primary.ends)
+
+
+@pytest.mark.parametrize("question", [
+    "Is Aadhaar mandatory for Digi Yatra?", "Can I register without Aadhaar?", "Which ID can I use to register?",
+    "Can I use a driving licence for domestic Digi Yatra?", "क्या बिना आधार के पंजीकरण हो सकता है?",
+])
+def test_accepted_id_questions_use_the_current_domestic_rule(retriever, question, monkeypatch):
+    from datetime import date
+
+    plan, hits = evidence(retriever, question)
+    assert hits[0].extra["record_id"] == retriever.primary.domestic_rule["record_id"]
+    assert plan.facets[0].scope != "trial" and not any("other ID options" in h.text for h in hits)
+    monkeypatch.setattr(clock, "india_today", lambda: date(2027, 1, 1))
+    plan, _ = evidence(retriever, question)
+    assert not plan.expired  # never "the trial has ended" for a domestic question
+
+
+@pytest.mark.parametrize("question", [
+    "Sorry, not Aadhaar, I meant DigiLocker", "माफ़ कीजिए, मेरा मतलब आधार नहीं, डिजीलॉकर था।",
+    "Sorry, Aadhaar nahi DigiLocker matlab tha", "My name on Aadhaar does not match my ticket",
+])
+def test_corrections_and_name_mismatches_are_not_accepted_id_questions(retriever, question):
+    plan = retriever.plan(question, ["How do I register using Aadhaar?"], follow_up=True)
+    assert retriever.primary.domestic_rule["record_id"] not in ids([h for hits in plan.hits.values() for h in hits])
+
+
+def test_voluntary_record_does_not_answer_questions_about_other_subjects(retriever):
+    record = next(c for c in retriever.primary.records if c["scope"] == "all_journeys" and "voluntary" in c["text"])
+    for q in ("Is Aadhaar mandatory for Digi Yatra?", "Is a selfie mandatory for registration?", "Is the boarding pass compulsory?"):
+        assert record["record_id"] not in ids(evidence(retriever, q)[1]), q
+    _, hits = evidence(retriever, "Is Aadhaar mandatory for the international trial?")
+    assert any("Aadhaar" in h.text for h in hits if h.tier == 1)
 
 
 # ---------------------------------------------------------------------------------- every table row
@@ -336,3 +369,125 @@ def test_reviewed_announcement_and_counts_fill_only_the_open_parts(app_factory, 
         assert files[0] == SOURCE_ID and "supplement:pib-2331200" not in files
         turn = fake.requests[0]["messages"][-1]["content"]
         assert "play.google.com/" in turn and "apps.apple.com/" in turn
+
+
+# ------------------------------------------------------------------------- safety, over every combination
+DOMESTIC_WORDINGS = (
+    "Is {air} from {a} to {b} in the international trial?", "{air} {a} to {b} trial flight eligible?",
+    "{air} ki {a} se {b} wali udaan, kya ye trial me aayegi?", "{a} se {b} {air} trial me hai kya?",
+    "{air} {a} {b} flight, is it in the ePassport trial?", "Can I use the trial from {a} to {b} on {air}?",
+    "Is the {air} flight to {b} from {a} eligible for the trial?", "{a}-{b} {air} trial list me hai?",
+    "क्या {ah} से {bh} की {airh} उड़ान ट्रायल में पात्र है?", "क्या ट्रायल में {airh} की {ah} से {bh} वाली उड़ान गिनी जाएगी?",
+    "{air} {ca} to {cb} eligible for trial?", "Is {air} 777 from {a} to {b} on the trial list?",
+)
+
+
+def deterministic(retriever, question):
+    """Verdicts of the fixed flight answer, or [] when the question is not answered that way."""
+    plan = retriever.plan(retriever.correct(question))
+    f = plan.facets[0]
+    usable = len(plan.facets) == 1 and f.scope == "trial" and f.route.pure
+    return [v.kind for v in retriever.primary.routes.match(f.route)] if usable else []
+
+
+def test_no_domestic_journey_is_ever_reported_as_listed(retriever):
+    india = [c for c, v in AIRPORTS.items() if v[2]]
+    checked = 0
+    for a in retriever.primary.routes.origins:
+        for b in india:
+            if a == b:
+                continue
+            for code in ("AI", "6E"):
+                values = dict(air=AIRLINES[code][0], airh=AIRLINES[code][1], a=AIRPORTS[a][0], b=AIRPORTS[b][0],
+                              ah=AIRPORTS[a][1], bh=AIRPORTS[b][1], ca=a, cb=b)
+                for wording in DOMESTIC_WORDINGS:
+                    question = wording.format(**values)
+                    assert not {"listed", "list", "details"} & set(deterministic(retriever, question)), question
+                    checked += 1
+    assert checked > 3000
+
+
+@pytest.mark.parametrize("question", [
+    "Is Air India from Delhi to Zzyzxpur in the trial?", "Air India Delhi se Zzyzxpur trial me hai kya?",
+    "क्या दिल्ली से झझगढ़ की एयर इंडिया उड़ान ट्रायल में है?", "Delhi to Zzyzxpur on Air India eligible for the trial?",
+])
+def test_unrecognised_destination_is_never_reported_as_listed(retriever, question):
+    assert not {"listed", "list"} & set(deterministic(retriever, question))
+
+
+@pytest.mark.parametrize("question", [
+    "Are Air India international departures from Delhi eligible?", "Which flights from Delhi can I use the trial on?",
+    "Delhi se kaunsi flights trial me eligible hain?", "दिल्ली से कौन सी उड़ानें ट्रायल में पात्र हैं?",
+])
+def test_the_unknown_place_guard_does_not_block_normal_origin_questions(retriever, question):
+    assert {"listed", "list"} & set(deterministic(retriever, question)), question
+
+
+@pytest.mark.parametrize("question", [
+    "How many kilos of check-in bags does IndiGo allow on international flights?",
+    "इंडिगो की अंतरराष्ट्रीय फ्लाइट में कितने किलो सामान की अनुमति है?", "What meals does Air India serve on international flights?",
+])
+def test_other_airline_questions_do_not_get_the_flight_list(retriever, question):
+    assert not deterministic(retriever, question)
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("My only document is a driving licence. Is that enough to fly domestic?", False),
+    ("sirf licence rakha hai, driving licence se domestic yatra ho jayegi?", False),
+    ("Is Digi Yatra only for domestic flights?", True), ("Kya Digi Yatra sirf domestic flights ke liye hai?", True),
+])
+def test_only_domestic_is_recognised_only_as_a_claim_about_digi_yatra(retriever, question, expected):
+    _, hits = evidence(retriever, question)
+    assert (hits[0].extra.get("record_id") == retriever.primary.summary["record_id"]) == expected
+    if not expected:
+        assert hits[0].extra["record_id"] == retriever.primary.domestic_rule["record_id"]
+
+
+def test_no_arrival_or_connection_is_ever_reported_as_listed(retriever):
+    foreign = [c for c, v in AIRPORTS.items() if not v[2]]
+    for a in retriever.primary.routes.origins:
+        for b in foreign:
+            home, away = AIRPORTS[a][0], AIRPORTS[b][0]
+            for question in (f"Is Air India from {away} to {home} in the trial?", f"{away} se {home} Air India trial me hai kya?",
+                             f"Flying back from {away} into {home} on IndiGo, is that in the trial?",
+                             f"Is Air India from {home} to {away} via Muscat in the trial?",
+                             f"{home} to {away} with a layover on Air India, is it on the trial list?"):
+                assert not {"listed", "list"} & set(deterministic(retriever, question)), question
+
+
+@pytest.mark.parametrize("lane", ["original", "paraphrase", "hi", "hinglish"])
+def test_from_1_january_2027_every_trial_answer_says_the_trial_has_ended(app_factory, monkeypatch, lane):
+    from datetime import date
+
+    from tests.conftest import FakeSarvam
+
+    monkeypatch.setattr(clock, "india_today", lambda: date(2027, 1, 1))
+
+    def echo(body):
+        turn = body["messages"][-1]["content"]
+        text = turn.split("<<<\n", 1)[1].split("\n>>>", 1)[0] if "<<<\n" in turn else ""
+        return FakeSarvam.ok(text.split("\nA: ", 1)[-1].split(". ")[0] + " [S1].")
+
+    checked = 0
+    with app_factory(FakeSarvam(echo), knowledge_enrichment_enabled=True) as client:
+        retriever = client.app.state.retriever
+        for case in CASES["faqs"]:
+            question = retriever.primary.by_record[case["record"]]["question"] if lane == "original" else case[lane]
+            facets = retriever.plan(retriever.correct(question)).facets
+            answer = client.post("/api/v1/chat", json={
+                "message": question, "conversation_id": f"ended-{lane}-{case['record'][-3:]}",
+                "locale": "hi" if lane == "hi" else "en"}).json()["answer"]
+            if any(f.scope == "trial" and not f.historical for f in facets):
+                assert any(x in answer for x in ("ended on 31 December 2026", "31 December 2026 and has ended",
+                                                 "31 दिसंबर 2026 को समाप्त", "अब समाप्त हो चुका")), (question, answer)
+                checked += 1
+    assert checked >= 25
+
+
+def test_travel_dates_without_a_year_are_compared_with_the_trial_window(retriever):
+    from app.rag.tiers import mentions_after
+
+    ends = retriever.primary.ends
+    assert mentions_after("Can I use it on 3 January?", ends) and mentions_after("in February", ends)
+    for q in ("on 20 December", "I may travel", "15 October 2026"):
+        assert not mentions_after(q, ends), q

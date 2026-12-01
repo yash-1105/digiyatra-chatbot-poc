@@ -27,7 +27,7 @@ def test_grounded_answer_with_verifiable_sources(app_factory, fake_sarvam):
     assert "[1]" in body["answer"] and "[S1]" not in body["answer"]
     evidence_files = FakeSarvam.evidence_files(fake_sarvam.requests[0])
     assert [s["source_file"] for s in body["sources"]] == evidence_files[: len(body["sources"])]
-    assert body["sources"][0]["source_file"] == "support_02_registration_profile.md"
+    assert body["sources"][0]["source_file"] == "intl-trial-faq"  # states today's domestic credentials
     assert all(s["snippet"] and s["title"] for s in body["sources"])
     # The request to Sarvam: right model, key only in the auth header, evidence marked untrusted.
     req = fake_sarvam.requests[0]

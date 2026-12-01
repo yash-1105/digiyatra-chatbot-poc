@@ -13,7 +13,9 @@ from dataclasses import dataclass, field, replace
 from app.db.session import utcnow
 from app.rag import clock, tiers
 from app.rag.embeddings import Embedder, features, tokenize
+from app.rag.multilingual import HINGLISH, TERMS
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
+from app.rag.spelling import Spelling
 from app.rag.store import LEGACY, OFFICIAL, PRIMARY, KnowledgeIndex, tier_of
 
 # Query expansion for common passenger phrasings (applied to keyword ranking only).
@@ -239,6 +241,8 @@ class Retriever:
         # Tier 1 has its own matcher, so its wording never shifts the ranking of the other tiers.
         self._chunks = [c for c in everything if tier_of(c) != PRIMARY]
         primary = [c for c in everything if tier_of(c) == PRIMARY]
+        self._indexed_texts = {c["text"] for c in self._chunks}
+        self._relevance_cache: dict[tuple[str | None, str], float] = {}
         self._positions = {c["chunk_id"]: i for i, c in enumerate(self._chunks)}
         self._by_id = {c["chunk_id"]: c for c in everything}
         self._faq_groups: dict[tuple, list[dict]] = {}
@@ -253,6 +257,7 @@ class Retriever:
         self._has_official = any(tier_of(c) == OFFICIAL and c.get("record_type") not in ("video", "account_profile")
                                  for c in self._chunks)
         self.primary = tiers.PrimaryKnowledge(primary, self._tokens) if primary else None
+        self._spelling = self._build_spelling(everything)
         # Claim types in the original corpus that newer, reviewed knowledge has replaced. This stays true
         # after that knowledge expires: an ended trial never turns old "domestic only" text back into fact.
         self._superseded = set(self.primary.superseded_claims) if self.primary else set()
@@ -263,8 +268,42 @@ class Retriever:
                     self._superseded.add("international_scope")
                 if c["category"] == "airport_coverage" and re.search(r"\b\d{1,3} (?:\w+ ){0,2}airports\b", c["text"]):
                     self._counts.append(c)
+        # The primary document states today's domestic credentials, which replaces "other IDs may come later".
+        if self.primary and any(tiers.DOMESTIC_RULE.search(c["text"]) for c in self.primary.records):
+            self._superseded.add("credential_options")
         self._legacy_claims = {c["chunk_id"]: claims for c in self._chunks
                                if tier_of(c) == LEGACY and (claims := tiers.legacy_claims(c))}
+
+    def _relevance(self, intent: str | None, text: str) -> float:
+        """``intent_match`` for an indexed passage, computed once per index. Only indexed text is remembered,
+        never a question, and it is discarded with the index (so deleted knowledge cannot outlive it)."""
+        if text not in self._indexed_texts:
+            return intent_match(intent, {"text": text})
+        key = (intent, text)
+        if key not in self._relevance_cache:
+            self._relevance_cache[key] = intent_match(intent, {"text": text})
+        return self._relevance_cache[key]
+
+    @staticmethod
+    def _build_spelling(chunks: list[dict]) -> Spelling:
+        """Vocabulary of the indexed knowledge, plus place/airline names and the bilingual word lists."""
+        def words(text: str) -> set[str]:
+            return set(re.findall(r"[a-z]+|[\u0900-\u0963\u0971-\u097f]+", text.lower()))
+
+        counts = Counter(w for c in chunks for w in words(c["embed_text"]))
+        hindi = set().union(*(words(k) for k in TERMS))
+        english = set().union(*(words(v) for v in (*TERMS.values(), *HINGLISH.values())), *(words(k) for k in SYNONYMS))
+        names = set().union({"trial"}, *(words(n) for n in tiers.place_and_airline_names()))
+        headings = set().union(*(words(c["question"]) for c in chunks if c.get("question")))
+        # Correct only towards words the knowledge really uses: repeated, or part of an FAQ question.
+        english |= set(tiers.CORE_WORDS)
+        domain = set(tiers.CORE_WORDS) | {w for w, n in counts.items() if n >= 2 and len(w) >= 5} | {w for w in headings | hindi if len(w) >= 5}
+        known = set(counts) | english | set().union(*(words(k) for k in HINGLISH)) | set(tiers.EVERYDAY_WORDS)
+        return Spelling(domain, names, known)
+
+    def correct(self, text: str) -> str:
+        """Spelling-tolerant form of a (redacted) question, for matching only."""
+        return self._spelling.correct(text)
 
     @property
     def chunk_count(self) -> int:
@@ -314,7 +353,8 @@ class Retriever:
         """Scope check: a trial rule never answers a question about another kind of journey."""
         if facet.scope == "trial":
             return True
-        strict = m.coverage >= tiers.COVERED and m.score >= tiers.GENERAL_SCORE
+        # Every subject named must be addressed: "Digi Yatra is voluntary" does not answer "is Aadhaar mandatory?"
+        strict = m.coverage >= tiers.COVERED and m.score >= tiers.GENERAL_SCORE and not m.missing
         if m.chunk["scope"] == "all_journeys":
             return strict
         if facet.scope == "domestic":
@@ -335,7 +375,10 @@ class Retriever:
                  and (c.get("publication_date") or "") > p.published and not _lapsed(c) and self._active(c)
                  and (c["category"] == "international_trial" or TRIAL_TEXT.search(c["text"]))]
         # The newest statement wins over an older, slightly better worded one.
-        return [c for cov, _, _, c in sorted(found, key=lambda x: x[1:3], reverse=True) if cov >= tiers.COVERED][:2]
+        # Once the document's window has closed, a current official trial statement is always relevant.
+        closed = not self.window_open()
+        return [c for cov, _, _, c in sorted(found, key=lambda x: x[1:3], reverse=True)
+                if closed or cov >= tiers.COVERED][:2]
 
     def plan(self, question: str, previous: list[str] | None = None, *, follow_up: bool = False) -> Plan:
         """Stage 1: match every part of the question against the primary document and judge coverage."""
@@ -350,11 +393,24 @@ class Retriever:
         assert p is not None
         route = (p.routes is not None and facet.scope == "trial" and facet.route.eligibility
                  and (facet.route.specific or facet.route.generic))
-        matches = [m for m in p.rank(facet) if m.coverage >= tiers.RELATED and self._applies(facet, m)]
+        ranked = [m for m in p.rank(facet) if self._applies(facet, m)]
+        matches = [m for m in ranked if m.coverage >= tiers.RELATED]
+        if not matches and facet.scope == "trial" and (not facet.inherited or facet.context):
+            # A long, informal trial question: unfamiliar words must not hide the closest records. They are
+            # related evidence only ("partial"), so the lower tiers are still searched.
+            best = max((m.weight for m in ranked), default=0.0)
+            matches = [m for m in sorted(ranked, key=lambda m: (round(m.weight, 6), m.score, m.chunk["chunk_id"]), reverse=True)
+                       if (m.matched >= 2 or m.heading > 0) and m.weight >= tiers.RELATED_WEIGHT and m.weight >= 0.6 * best][:3]
         if route and p.route_parent:
             table = tiers.Match(p.route_parent, 1.0, 1.0, 1.0)
             rest = [m for m in matches if m.chunk is not p.route_parent]
             matches = [table, *(rest if not facet.route.pure else [])]
+        if (not matches and p.domestic_rule and facet.scope != "trial" and tiers.asks_credentials(facet.text)
+                and "minor" not in tiers.terms(facet.text)):
+            # The document also states which credentials domestic journeys use today.
+            matches = [tiers.Match(p.domestic_rule, tiers.RELATED, tiers.RELATED, 0.0)]
+        if facet.scope != "trial":  # a closed trial never ends the answer to another kind of question
+            matches = [m for m in matches if self._active(m.chunk)]
         newer = self.newer_official(facet)
         usable = [m for m in matches if self._active(m.chunk)]
         if matches and not self._active(matches[0].chunk) and facet.historical:
@@ -368,21 +424,39 @@ class Retriever:
             kept = [m for m in usable[:2] if not any(tiers.contradicts(n["text"], m.chunk["text"]) for n in newer)]
             return [*(self._hit(c, 1.0) for c in newer), *(self._primary_hit(m, facet) for m in kept[:1])]
         if not matches:
+            if facet.scope == "trial" and not facet.inherited and not facet.historical and not self.window_open():
+                facet.status = "expired"
             return []
         if not usable:
             facet.status = "expired"
             return []
         lead = usable[0]
         picked = [lead]
+        if lead.coverage < tiers.RELATED:
+            picked = usable[:3]
         for m in usable[1:]:  # only near-equal answers are strictly necessary support
             if len(picked) < 2 and m.coverage >= tiers.COVERED and m.score >= 0.85 * lead.score:
                 picked.append(m)
         # A word found only inside an answer is related evidence; the subject itself must match to be complete.
+        if len(picked) < 2 and facet.scope == "trial":
+            picked += [m for m in p.complement(facet, lead) if self._active(m.chunk) or facet.historical]
         covered = lead.coverage >= tiers.COVERED and lead.score >= tiers.COVERED_SCORE and lead.heading > 0
         if query_intent(facet.text) == "app_download" and not intent_match("app_download", lead.chunk):
             covered = False  # a download question needs the store links themselves
         elif facet.scope != "trial" and lead.chunk["scope"] != "all_journeys":
             covered = False  # the trial rule leads, but the question did not name the trial
+        if tiers.asks_extension(facet.text) or (lead.chunk is p.window_record and not facet.historical
+                                                and tiers.mentions_after(facet.text, p.ends or "")):
+            covered = False  # a verified statement about a later date must be looked up too
+        if not covered and facet.scope == "trial" and lead.coverage < tiers.COVERED and len(picked) < 4 and self._active(
+                p.summary) and all(m.chunk is not p.summary for m in picked):
+            # Uncertain match: the document's own summary states who, when and where.
+            picked.append(tiers.Match(p.summary, 0.0, 0.0, 0.0))
+        if not covered and facet.scope == "trial" and not facet.historical and not self.window_open():
+            # After the window closes, a lasting record may answer only the question it fully covers. A
+            # loosely related one would hide the fact that matters most: the trial has ended.
+            facet.status = "expired"
+            return []
         facet.status = "covered" if covered else "partial"
         facet.tiers = [PRIMARY]
         return [self._primary_hit(m, facet) for m in picked]
@@ -504,7 +578,7 @@ class Retriever:
         candidate_ids.update(self._chunks[i]["chunk_id"] for i in ranked_bm if bm[i] > 0)
         # An approved FAQ that directly addresses a recognized intent gets a chance
         # even if colloquial wording missed both initial candidate lists.
-        candidate_ids.update(c["chunk_id"] for c in self._chunks if intent_match(intent, c))
+        candidate_ids.update(c["chunk_id"] for c in self._chunks if self._relevance(intent, c["text"]))
 
         scored: list[RetrievedChunk] = []
         today = clock.india_today().isoformat()
@@ -526,7 +600,7 @@ class Retriever:
             coverage = len(q_core & doc_terms) / len(q_core) if q_core else 0.0
             vs = vec_score.get(cid, 0.0)
             score = self.vector_weight * vs + (1 - self.vector_weight) * (0.5 * kw + 0.5 * coverage)
-            relevance = intent_match(intent, c)
+            relevance = self._relevance(intent, c["text"])
             score = min(1.0, score + 0.55 * relevance)
             kind = c.get("source_kind")
             if kind == "social_post" and SENSITIVE_Q.search(q_norm):
@@ -538,16 +612,16 @@ class Retriever:
             scored.append(
                 self._hit(c, score, vs, kw, coverage)
             )
-        scored.sort(key=lambda r: ((intent_match(intent, {"text": r.text}) if intent in SCOPED_INTENTS else r.score),
-                                   (r.score if intent in SCOPED_INTENTS else intent_match(intent, {"text": r.text})),
+        scored.sort(key=lambda r: ((self._relevance(intent, r.text) if intent in SCOPED_INTENTS else r.score),
+                                   (r.score if intent in SCOPED_INTENTS else self._relevance(intent, r.text)),
                                    r.keyword_score, r.vector_score, r.as_of or "", r.chunk_id), reverse=True)
 
         if intent in SCOPED_INTENTS:
-            scored = [r for r in scored if intent_match(intent, {"text": r.text})]
+            scored = [r for r in scored if self._relevance(intent, r.text)]
 
         # Platform/download questions need store evidence, not nearby device-error FAQs.
         if intent in {"app_download", "boarding_upload", "boarding_pdf", "boarding_scan", "airport_catalog", "airport_planned"}:
-            direct = [r for r in scored if intent_match(intent, {"text": r.text}) >= (0.8 if intent == "boarding_scan" else 0.9)]
+            direct = [r for r in scored if self._relevance(intent, r.text) >= (0.8 if intent == "boarding_scan" else 0.9)]
             if direct:
                 scored = direct
 
@@ -603,5 +677,5 @@ class Retriever:
         intent = query_intent(query)
         alternate = query if intent in SCOPED_INTENTS else INTENT_TERMS.get(intent, expand_query(query))
         hits = self.search(alternate, max(top_k, 10), facet=facet)
-        hits.sort(key=lambda h: (bool(h.question), intent_match(intent, {"text": h.text}), h.score), reverse=True)
+        hits.sort(key=lambda h: (bool(h.question), self._relevance(intent, h.text), h.score), reverse=True)
         return hits[:top_k]

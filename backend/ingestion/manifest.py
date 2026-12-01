@@ -107,10 +107,13 @@ def _primary(name: str, status: str, spec: dict) -> PrimarySpec | None:
     return p
 
 
-def approve_source(path: Path, raw_dir: Path, filename: str, sha256: str, approver: str, today: date) -> None:
+def approve_source(path: Path, raw_dir: Path, filename: str, sha256: str, approver: str, today: date,
+                   basis: str | None = None) -> None:
     """Record a named person's approval of one exact file version. Never called automatically."""
     if not re.fullmatch(r"[^\W\d_][\w .,'@()-]{1,79}", approver):
         raise ValueError("Give the approver's real name or role")
+    if basis is not None and not 10 <= len(basis.strip()) <= 400:
+        raise ValueError("The basis must be 10 to 400 characters")
     data = json.loads(path.read_text(encoding="utf-8"))
     entry = data["files"].get(filename)
     if not entry or "primary" not in entry or entry["status"] != "local_test":
@@ -120,7 +123,7 @@ def approve_source(path: Path, raw_dir: Path, filename: str, sha256: str, approv
         raise ValueError("SHA-256 mismatch: the file, the manifest and --sha256 must all agree")
     entry["status"] = "approved"
     entry["primary"]["approval"] = {"state": "approved", "approved_by": approver, "approved_on": today.isoformat(),
-                                    "approved_sha256": sha256}
+                                    "approved_sha256": sha256} | ({"basis": basis.strip()} if basis else {})
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.chmod(0o600)

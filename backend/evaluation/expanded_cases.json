@@ -412,7 +412,8 @@
      "end_to_end_process.md",
      "general_02_how_it_works.md",
      "general_04_app_eligibility.md",
-     "support_05_usage_eligibility.md"
+     "support_05_usage_eligibility.md",
+     "intl-trial-faq"
     ]
    },
    "critical": true
@@ -876,7 +877,8 @@
      "supplement:pib-2331200",
      "official:pib-2331200",
      "general_04_app_eligibility.md",
-     "support_04_general_information.md"
+     "support_04_general_information.md",
+     "intl-trial-faq"
     ]
    },
    "critical": true
@@ -1746,7 +1748,8 @@
      "end_to_end_process.md",
      "general_02_how_it_works.md",
      "general_04_app_eligibility.md",
-     "support_05_usage_eligibility.md"
+     "support_05_usage_eligibility.md",
+     "intl-trial-faq"
     ]
    },
    "turns": [
