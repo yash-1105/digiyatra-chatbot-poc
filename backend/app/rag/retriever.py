@@ -271,18 +271,23 @@ class Retriever:
         # Claim types in the original corpus that newer, reviewed knowledge has replaced. This stays true
         # after that knowledge expires: an ended trial never turns old "domestic only" text back into fact.
         self._superseded = set(self.primary.superseded_claims) if self.primary else set()
-        self._counts = []  # verified airport counts; they replace the old list only while applicable
+        self._counts = []  # verified airport totals or lists; they replace the old answer only while applicable
         for c in self._chunks:
             if tier_of(c) == OFFICIAL and c.get("record_type") != "video":
                 if c["category"] == "international_trial":
                     self._superseded.add("international_scope")
-                if c["category"] == "airport_coverage" and re.search(r"\b\d{1,3} (?:\w+ ){0,2}airports\b", c["text"]):
+                if tiers.replaces_airport_list(c):
                     self._counts.append(c)
         # The primary document states today's domestic credentials, which replaces "other IDs may come later".
         if self.primary and any(tiers.DOMESTIC_RULE.search(c["text"]) for c in self.primary.records):
             self._superseded.add("credential_options")
         self._legacy_claims = {c["chunk_id"]: claims for c in self._chunks
                                if tier_of(c) == LEGACY and (claims := tiers.legacy_claims(c))}
+        # One answer may be stored in several passages, and search puts them back together. A replaced claim in one
+        # part therefore applies to every part of that same answer (never to the rest of the document).
+        for parts in self._faq_groups.values():
+            if claims := set().union(*(self._legacy_claims.get(c["chunk_id"], set()) for c in parts)):
+                self._legacy_claims |= {c["chunk_id"]: claims for c in parts}
 
     def _relevance(self, intent: str | None, text: str) -> float:
         """``intent_match`` for an indexed passage, computed once per index. Only indexed text is remembered,
@@ -618,6 +623,10 @@ class Retriever:
             return True
         return bool(self.primary and facet and facet.scope == "trial" and not facet.inherited
                     and c.get("category") in DOMESTIC_RULES)
+
+    def is_old_airport_answer(self, chunk_id: str) -> bool:
+        """Is this passage (any part of) the original airport answer, which newer verified information replaces?"""
+        return "airport_count" in self._legacy_claims.get(chunk_id, set())
 
     def search(self, query: str, top_k: int = 5, *, tiers_allowed: frozenset[int] = frozenset({OFFICIAL, LEGACY}),
                facet: tiers.Facet | None = None, archive: bool = False) -> list[RetrievedChunk]:

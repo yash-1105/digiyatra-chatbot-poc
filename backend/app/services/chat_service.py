@@ -6,7 +6,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 import anyio
@@ -751,6 +751,20 @@ class ChatService:
             hits = select_context(candidates, s.context_token_budget, s.context_top_k)
         if supplemental and not trial and topic_key != AIRPORT_TOPIC:
             hits = select_context([supplemental, *hits], s.context_token_budget, s.context_top_k)
+        if (self.d.knowledge and any(self.d.retriever.is_old_airport_answer(h.chunk_id) for h in hits)
+                and not historical_airport_catalog(lookup)):
+            # The reviewed airport count is not part of the search index. While it applies, the old airport
+            # answer is not current evidence, whatever else the question asks.
+            try:
+                with anyio.move_on_after(0.35):
+                    coverage, _ = await anyio.to_thread.run_sync(self.d.knowledge.lookup, AIRPORT_TOPIC, abandon_on_cancel=True)
+                    if coverage:
+                        # It takes the old answer's place AND score: replacing it never makes a question more relevant.
+                        hits = [replace(coverage, score=h.score) if self.d.retriever.is_old_airport_answer(h.chunk_id) else h
+                                for h in hits]
+                        hits = list({h.chunk_id: h for h in reversed(hits)}.values())[::-1]
+            except Exception as exc:  # noqa: BLE001 - the old answer stays a dated, unverified snapshot
+                log.warning("supplemental lookup failed error=%s", type(exc).__name__)
         if retrieval_retry and previous_evidence:
             # All earlier evidence stays, with at most two new passages. A new passage goes first only if the model said that the
             # evidence was not enough, or if the passage is about as relevant: the same prompt would often

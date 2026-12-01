@@ -23,7 +23,7 @@ from app.rag.multilingual import HINDI_STOP
 from app.rag.query import evidence_tokens, normalize_query
 from app.rag.routes import RouteQuery, RouteTable, parse_route_query
 
-POLICY_VERSION = "2026-12-01-v2"  # part of the cache key: changing priority rules invalidates cached answers
+POLICY_VERSION = "2026-12-01-v3"  # part of the cache key: changing priority rules invalidates cached answers
 PHRASE_WEIGHT = 0.6     # search phrases only rank passages that passed every scope, date and approval check
 WORDS_CONFIDENT = 0.55  # a word match this good is never reordered by search phrases
 PHRASE_MIN = 0.24       # … enough to keep a passage whose words differ from the question's
@@ -572,6 +572,23 @@ DOMESTIC_RULE = re.compile(r"\bdomestic digi yatra journeys?\b.{0,60}\bcredentia
 _AIRPORT_LIST = re.compile(r"(?m)^\d+\.\s*\([A-Z]{3}\)")
 
 
+# "3 more airports" is an addition, not a total.
+_AIRPORT_TOTAL = re.compile(r"\b\d{1,3} (?!(?:\w+ )?(?:more|additional|new|other|further|extra)\b)(?:\w+ ){0,2}airports\b", re.I)
+NEW_LIST_SIZE = 10  # a notice naming a few airports is news about them, not a new list
+
+
+def replaces_airport_list(chunk: dict) -> bool:
+    """Does a verified airport-coverage record give a new total, or a new list (with or without a total)?"""
+    if chunk["category"] != "airport_coverage":
+        return False
+    text = chunk["text"]
+    codes = set(re.findall(r"\(([A-Z]{3})\)", text))
+    entries = len(re.findall(r"(?m)^\s*(?:\d+[.)]|[-*•])\s+\S", text))
+    names = len({n for n in _airport_names() if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text.lower())})
+    listed = max((len([x for x in re.split(r",|;|\band\b", part) if x.strip()]) for part in re.findall(r":([^.\n]+)", text)), default=0)
+    return bool(_AIRPORT_TOTAL.search(text)) or max(len(codes), entries, names, listed) >= NEW_LIST_SIZE
+
+
 def legacy_claims(chunk: dict) -> set[str]:
     """Time-bound claim types made by an original-corpus chunk (decided from its own text)."""
     found = set()
@@ -632,6 +649,13 @@ def coverage_of(facet_text: str, texts: list[str], idf: dict[str, float]) -> flo
     unseen = max(idf.values(), default=1.0)
     weight = {t: idf.get(t, unseen) for t in want}
     return sum(w for t, w in weight.items() if t in have) / sum(weight.values())
+
+
+@lru_cache(maxsize=1)
+def _airport_names() -> frozenset[str]:
+    from app.rag.routes import AIRPORTS
+
+    return frozenset(name.lower() for name, _, india, _ in AIRPORTS.values() if india)
 
 
 @lru_cache(maxsize=1)

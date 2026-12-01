@@ -509,3 +509,31 @@ def test_travel_dates_without_a_year_are_compared_with_the_trial_window(retrieve
     assert mentions_after("Can I use it on 3 January?", ends) and mentions_after("in February", ends)
     for q in ("on 20 December", "I may travel", "15 October 2026"):
         assert not mentions_after(q, ends), q
+
+
+def test_a_verified_airport_count_replaces_every_part_of_the_old_airport_answer(tmp_path):
+    """The old answer is stored in several passages. Blocking only the list let search rebuild it from the rest."""
+    from app.rag.embeddings import LexicalEmbedder
+    from app.rag.retriever import Retriever
+    from app.rag.store import KnowledgeIndex
+
+    chunks = load_corpus(DEPLOY, production=True)[0]
+    count = {
+        "chunk_id": "official-count", "record_id": "official-count", "source_file": "official:synthetic", "doc_title": "Notice",
+        "section": "Notice", "record_type": "section", "question": None, "text": "Digi Yatra is available at 99 domestic airports.",
+        "embed_text": "Notice Digi Yatra is available at 99 domestic airports.", "approval_status": "approved",
+        "category": "airport_coverage", "content_hash": "x", "verification_status": "verified", "urls": [], "conflict_ids": [],
+        "order": 10**6, "source_tier": 2, "source_kind": "government", "publication_date": "2026-11-30"}
+    found = {}
+    for name, rows in (("before", chunks), ("after", [*chunks, count])):
+        index = KnowledgeIndex(tmp_path / name)
+        index.build(rows, LexicalEmbedder())
+        found[name] = Retriever(index, index.load_embedder())
+    for question in ("Which airports currently support Digi Yatra?", "How many airports have Digi Yatra?",
+                     "Digi Yatra kitne airports par hai?", "डिजी यात्रा कितने एयरपोर्ट पर है?"):
+        for hit in [*found["after"].lower(question, 8), *found["after"].retry_search(question, 8)]:
+            assert not (hit.source_file == "available_airports.md" and "currently support" in (hit.question or "").lower()), question
+    # Without a verified count, the dated original answer is still available …
+    assert any("currently support" in (h.question or "").lower() for h in found["before"].lower("Which airports currently support Digi Yatra?", 5))
+    # … and the same document's other answers are always kept.
+    assert found["after"].approved_passage("available_airports.md", question="Which airports will support Digi Yatra in the future?")
