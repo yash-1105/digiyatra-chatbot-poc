@@ -762,7 +762,7 @@ class ChatService:
                         # It takes the old answer's place AND score: replacing it never makes a question more relevant.
                         hits = [replace(coverage, score=h.score) if self.d.retriever.is_old_airport_answer(h.chunk_id) else h
                                 for h in hits]
-                        hits = list({h.chunk_id: h for h in reversed(hits)}.values())[::-1]
+                        hits = list({h.chunk_id: h for h in hits}.values())  # once, in its first position
             except Exception as exc:  # noqa: BLE001 - the old answer stays a dated, unverified snapshot
                 log.warning("supplemental lookup failed error=%s", type(exc).__name__)
         if retrieval_retry and previous_evidence:

@@ -170,6 +170,22 @@ def test_replacing_the_old_answer_never_makes_an_unrelated_question_relevant(cha
     assert "39" not in body["answer"]
 
 
+def test_the_count_keeps_the_first_place_of_the_old_answer(chat):
+    """Two parts of the old answer can both be found. The count takes the FIRST one's place, and appears once."""
+    client, fake = chat()
+    retriever = client.app.state.chat_service.d.retriever
+    found = {h.chunk_id: h for h in retriever.search("airports gate code", 10, archive=True)}
+    base = next(iter(found.values()))
+    part = [replace(base, chunk_id=i, text=t, question=OLD, score=0.9) for i, t in (("c1", "Old part one."), ("c2", "Old part two."))]
+    other = replace(base, chunk_id="c5", text="Open the app and scan the code at the airport gate.", question=None, score=0.8)
+    retriever.lower = lambda *args, **kwargs: [part[0], other, part[1]]
+    send(client, "Digi Yatra airport gate: what do I scan, and is there a smoking room?")
+    turn = fake.requests[0]["messages"][-1]["content"]
+    evidence = turn[turn.find("<evidence>"):turn.find("</evidence>")]
+    assert "Old part" not in evidence and evidence.count("39 domestic airports") == 1
+    assert evidence.index("39 domestic airports") < evidence.index("scan the code")
+
+
 def test_historical_questions_get_the_old_list_labelled_as_old(chat):
     client, _ = chat()
     for question, locale, label in (("Show me the old list of Digi Yatra airports", "en", "older documented list"),
