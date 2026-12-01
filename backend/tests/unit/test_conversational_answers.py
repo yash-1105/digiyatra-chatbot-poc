@@ -125,6 +125,7 @@ def test_general_mode_rejects_policy_citations_urls_actions(app_factory, output)
         "Are the Digi Yatra gates at Delhi working right now?",
     ],
 )
+@pytest.mark.pending_approval
 def test_restricted_requests_do_not_call_model(app_factory, question):
     fake = FakeSarvam()
     with app_factory(fake) as client:

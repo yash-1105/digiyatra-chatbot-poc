@@ -40,6 +40,8 @@ OFFICIAL_VIDEOS = {  # verified via oEmbed against @DigiYatraFoundation (2026-11
     "jdb1Ph-QH9g": "How to Smart Share on Digi Yatra App",
     "Wlc6iqgwQDU": "SELF-SOVEREIGN IDENTITY | DATA SAFETY WITH DIGI YATRA",
 }
+# --strict-mock: never echo a bare list number, so a wrong first passage cannot hide behind a retry.
+STRICT_MOCK = False
 DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 LINK = re.compile(r"https://(?:www\.youtube\.com|youtu\.be|x\.com|twitter\.com)/[^\s)”\"<>]+")
 
@@ -147,6 +149,8 @@ def _offline_app(tmp: Path):
         if not m:
             return "INSUFFICIENT_EVIDENCE"
         body = re.sub(r"^Q:.*?\nA:\s*", "", m.group(1), flags=re.S)
+        if STRICT_MOCK:  # a bare list number ("1.") is not a sentence a model would ever return
+            body = re.sub(r"^\s*\d+[.)]\s+", "", body)
         return re.split(r"(?<=[.!?।])\s", body.strip())[0] + " [S1]"
 
     def sarvam(request):
@@ -302,7 +306,10 @@ def main():
     p.add_argument("--inr", type=float, default=0)
     p.add_argument("--usd", type=float, default=0)
     p.add_argument("--out", type=Path)
+    p.add_argument("--strict-mock", action="store_true", help="Offline: echo the first real step, not its list number")
     args = p.parse_args()
+    global STRICT_MOCK
+    STRICT_MOCK = args.strict_mock
     if args.live and not args.url:
         p.error("--live requires --url")
     rows = live(args) if args.live else offline(args)

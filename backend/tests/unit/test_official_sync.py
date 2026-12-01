@@ -491,14 +491,9 @@ def test_official_records_retrievable_expiry_and_language(official_retriever, re
     assert any(h.source_file == "official:dyf-international-trial" for h in hits)
     assert all(h.chunk_id != "official-9003-cccccccccccc" for h in hits)  # expired => never served
     assert official_retriever.corpus_revision != retriever.corpus_revision  # FAQ cache versions invalidate
-    import app.rag.retriever as R
+    from app.rag import clock
 
-    class Later(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return datetime(2027, 1, 2, tzinfo=tz)
-
-    monkeypatch.setattr(R, "datetime", Later)
+    monkeypatch.setattr(clock, "india_today", lambda: date(2027, 1, 2))
     later = official_retriever.search("Who can participate in the international passenger trial?", 5)
     assert all(h.source_file != "official:dyf-international-trial" for h in later)  # checked locally per request
     chunk = record_chunk(_official_rows()[1], 0)
@@ -615,8 +610,8 @@ def test_api_hot_swaps_complete_publication_and_survives_failed_build(tmp_path, 
         assert health["index"]["official_records"] == 2
 
 
-def test_build_index_keeps_119_corpus_chunks_reproducible(tmp_path, chunks):
-    if len(chunks) != 119:
+def test_build_index_keeps_all_corpus_chunks_reproducible(tmp_path, chunks):
+    if sum(c.get("source_tier") != 1 for c in chunks) != 119:
         pytest.skip("approved corpus not present")
     from ingestion.corpus import load_corpus
 
@@ -626,5 +621,6 @@ def test_build_index_keeps_119_corpus_chunks_reproducible(tmp_path, chunks):
     settings = make_settings(tmp_path)
     index = build_index(settings, tmp_path / "idx", base, corpus, rows, pub)
     meta = index.meta()
-    assert meta["base_chunk_count"] == 119 and meta["official_records"] == 2 and meta["chunk_count"] == 121
-    assert sum(1 for c in index.all_chunks() if not c["source_file"].startswith("official:")) == 119
+    assert meta["base_chunk_count"] == len(base) and meta["official_records"] == 2
+    assert meta["chunk_count"] == len(base) + 2 and meta["chunks_by_tier"] == {"1": 57, "2": 2, "3": 119}
+    assert sum(1 for c in index.all_chunks() if c["source_tier"] == 3) == 119

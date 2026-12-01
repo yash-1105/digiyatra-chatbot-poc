@@ -38,6 +38,7 @@ def grounded_mock(payload):
 
 @pytest.mark.parametrize('optimized', [False, True])
 @pytest.mark.parametrize('provider', ['sarvam', 'anthropic'])
+@pytest.mark.pending_approval
 @pytest.mark.parametrize('case', CASES, ids=lambda c: c['id'])
 def test_shared_answering_rules_for_both_providers(app_factory, provider, case, optimized):
     fake = FakeSarvam(lambda p: FakeSarvam.ok(grounded_mock(p)))
@@ -132,8 +133,8 @@ def test_second_retrieval_recovers_new_approved_evidence_without_recording_twice
     wrong = retriever.search('How do I upload a boarding pass PDF?')
     correct = retriever.search('Who operates Digi Yatra?')
     attempts = []
-    monkeypatch.setattr(retriever, 'search', lambda *_: wrong)
-    def retry(*args):
+    monkeypatch.setattr(retriever, 'search', lambda *_, **__: wrong)
+    def retry(*args, **kwargs):
         attempts.append(True)
         return correct
     monkeypatch.setattr(retriever, 'retry_search', retry)
@@ -151,7 +152,7 @@ def test_second_retrieval_recovers_new_approved_evidence_without_recording_twice
 
 def test_retry_with_unchanged_evidence_avoids_repeating_paid_calls(app_factory, retriever, monkeypatch, caplog):
     hits = retriever.search('Who operates Digi Yatra?')
-    monkeypatch.setattr(retriever, 'retry_search', lambda *_: hits)
+    monkeypatch.setattr(retriever, 'retry_search', lambda *_, **__: hits)
     fake = FakeSarvam(lambda _: FakeSarvam.ok('INSUFFICIENT_EVIDENCE'))
     with app_factory(fake) as c:
         body = c.post('/api/v1/chat', json=dict(message='Who operates Digi Yatra?', conversation_id='retry-unchanged')).json()

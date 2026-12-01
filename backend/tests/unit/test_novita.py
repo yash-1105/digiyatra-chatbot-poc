@@ -167,6 +167,7 @@ def test_missing_key_reports_safe_configuration_error(app_factory, caplog):
         assert "provider=novita kind=not_configured" in caplog.text
 
 
+@pytest.mark.pending_approval
 def test_novita_reviewed_current_source_and_expiry(app_factory, install_novita, monkeypatch):
     with app_factory(NOVITA_API_KEY=KEY, knowledge_enrichment_enabled=True,
                      conversational_answers_enabled=True) as client:
@@ -214,6 +215,7 @@ def test_novita_usage_and_cost_no_double_count(app_factory, install_novita):
         assert estimated["tokens_estimated"] and estimated["priced_amount"] is None
 
 
+@pytest.mark.pending_approval
 def test_bilingual_and_hinglish_corpus_preserves_shared_rules_outside_scoped_improvements(app_factory, install_novita, chunks):
     from pathlib import Path
 

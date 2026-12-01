@@ -7,6 +7,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from functools import partial
 
 import anyio
 from fastapi.concurrency import run_in_threadpool
@@ -16,7 +17,8 @@ from app.config import Settings
 from app.db.session import utcnow
 from app.rag.multilingual import concepts
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, connectivity_claim, normalize_query, pricing_claim, query_intent
-from app.rag.retriever import RetrievedChunk, Retriever
+from app.rag.retriever import Plan, RetrievedChunk, Retriever
+from app.rag.tiers import COVERED, mentions_after
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 from app.security.grounding import ground_answer
 from app.security.guardrails import assess_input, check_output, pii_notice
@@ -48,6 +50,7 @@ from app.services.prompts import (
     format_evidence,
     procedure_requested,
 )
+from app.services.trial_answers import after_note, ended_note, history_note, route_answer
 from app.services.usage import UsageService, estimate_tokens
 
 log = logging.getLogger(__name__)
@@ -102,6 +105,10 @@ _FOLLOW_UP = re.compile(
     r"\b(it|this|that|they|them|their|she|he|her|him|those|these|there|same|above|too|ye|yeh|isko|iske|iska|unhe|unko|"
     r"wo|woh|instead|meant)\b|(?:^|\s)(यह|इसे|इसके|इसका|इसको|उन्हें|उनको|वह|वे)(?=\s|$|[?।])"
 )
+
+
+_REALTIME = re.compile(r"\b(?:late|delay\w*|on[- ]time|gate number|which gate|queue|wait(?:ing)?|status|operating|operational|running|"
+                       r"depart(?:ed|ing) (?:now|today)|landed|cancel\w*|refund|book|seats?|fares?)\b")
 
 
 class AssistantUnavailable(RuntimeError):
@@ -168,16 +175,18 @@ def _source(i: int, c: RetrievedChunk) -> Source:
     return Source(
         id=i,
         title=title[:160],
-        source_file=c.source_file,
+        # Primary document: its public identifier, never the private file name or an unverified URL.
+        source_file=c.extra["source_id"] if c.tier == 1 else c.source_file,
         section=c.section,
+        source_tier=c.tier,
         snippet="" if video else body[:240] + ("…" if len(body) > 240 else ""),
-        url=next((u for u in c.urls if u.startswith(("https://", "http://"))), None),
+        url=None if c.tier == 1 else next((u for u in c.urls if u.startswith(("https://", "http://"))), None),
         score=c.score,
         time_sensitive=c.time_sensitive,
         verification_status=c.verification_status,
-        source_type=c.extra.get("source_kind") if c.extra else None,
+        source_type=c.extra.get("document_type") if c.tier == 1 else (c.extra.get("source_kind") if c.extra else None),
         platform=c.extra.get("platform") if c.extra else None,
-        published_on=c.as_of if c.extra and c.extra.get("source_kind") else None,
+        published_on=c.as_of if c.tier == 1 or (c.extra and c.extra.get("source_kind")) else None,
         timestamp_s=int(c.extra["start_s"]) if c.extra and str(c.extra.get("start_s") or "").isdigit() else None,
     )
 
@@ -209,7 +218,7 @@ class ChatService:
         sources = []
         answer = ""
         if historical:
-            hits = self.d.retriever.search("Which airports support Digi Yatra?", 3)
+            hits = self.d.retriever.search("Which airports support Digi Yatra?", 3, archive=True)
             archive = next((hit for hit in hits if hit.source_file == "available_airports.md"), None)
             if archive:
                 entries = re.findall(r"(?m)^\d+\.\s*(\([A-Z]{3}\)[^\n]+)", archive.text)
@@ -364,6 +373,49 @@ class ChatService:
             return resp.model_copy(update={"answer": f"{lead}\n\n{resp.answer.strip()}", "sources": [*resp.sources, *src_list]})
         return resp.model_copy(update={"answer": f"{resp.answer.rstrip()}\n\n{line}", "sources": [*resp.sources, *src_list]})
 
+    def _plan(self, question: str, history: list[Turn]) -> Plan:
+        """Stage 1 of the retrieval. Shared by every provider; local and deterministic."""
+        previous = [t.content for t in history if t.role == "user"][-3:]
+        return self.d.retriever.plan(question, previous, follow_up=bool(previous) and _is_follow_up(question))
+
+    async def _supplements(self, plan: Plan) -> dict[int, RetrievedChunk]:
+        """Reviewed tier 2 statements for the open parts of a question (bounded database reads)."""
+        found: dict[int, RetrievedChunk] = {}
+        if self.d.knowledge is None:
+            return found
+        for i in plan.open:
+            facet = plan.facets[i]
+            topic = supplemental_topic(facet.text, query_intent(facet.text))
+            if topic is None or (topic == TRIAL_TOPIC and (facet.scope != "trial" or plan.hits[i])):
+                continue
+            try:
+                with anyio.move_on_after(0.35):
+                    chunk, _ = await anyio.to_thread.run_sync(self.d.knowledge.lookup, topic, abandon_on_cancel=True)
+                    primary = self.d.retriever.primary
+                    if chunk and (topic != TRIAL_TOPIC or (primary and primary.covers(facet, chunk.text) >= COVERED)):
+                        found[i] = chunk
+            except Exception as exc:  # noqa: BLE001 - ordinary staged retrieval continues
+                log.warning("supplemental lookup failed error=%s", type(exc).__name__)
+        return found
+
+    async def _apply_replacement(self, plan: Plan) -> None:
+        """The document's window is closed: a currently valid reviewed trial statement takes over."""
+        primary = self.d.retriever.primary
+        if self.d.knowledge is None or primary is None:
+            return
+        chunk = None
+        try:
+            with anyio.move_on_after(0.35):
+                chunk, _ = await anyio.to_thread.run_sync(self.d.knowledge.lookup, TRIAL_TOPIC, abandon_on_cancel=True)
+        except Exception as exc:  # noqa: BLE001 - the closed window is reported instead
+            log.warning("supplemental lookup failed error=%s", type(exc).__name__)
+        if chunk is None:
+            return
+        for i, facet in enumerate(plan.facets):
+            if facet.scope == "trial" and facet.status == "expired" and primary.covers(facet, chunk.text) >= COVERED:
+                plan.hits[i], facet.status = [chunk], "superseded"
+                plan.used = True
+
     async def handle(self, req: ChatRequest) -> ChatResponse:
         """Answer the question, then record privacy-safe analytics (failures never affect the reply)."""
         asked_at = utcnow()  # time the question was received = start of resolution timing
@@ -385,6 +437,8 @@ class ChatService:
                 cache_outcome = "supplemental_scope"
             elif not key:
                 cache_outcome = "unlisted"
+            elif (plan := self._plan(a.redacted_text, [])).used or plan.expired:
+                cache_outcome = "primary_scope"  # a stored answer never replaces the primary document
             else:
                 cache_outcome = "timeout"
                 try:
@@ -408,7 +462,7 @@ class ChatService:
                 resp = resp.model_copy(update={"pii_redacted": True, "redacted_message": a.redacted_text[:1000]})
         except AssistantUnavailable:
             await self._faq_metric(req, cache_outcome, started)
-            await self._record(req, uuid.uuid4().hex, asked_at, classify_text, "error", 0, bool(a.pii_types), started)
+            await self._record(req, uuid.uuid4().hex, asked_at, classify_text, "error", 0, bool(a.pii_types), started, None)
             raise
         if (self.d.knowledge and self.d.track_gaps and resp.status == "insufficient_evidence"
             and a.domain_related and not (a.pii_types or a.injection or a.live_status or a.action_request)
@@ -421,8 +475,9 @@ class ChatService:
             except Exception as exc:  # noqa: BLE001
                 log.warning("knowledge gap write failed error=%s", type(exc).__name__)
         await self._faq_metric(req, cache_outcome, started)
+        used_tiers = ",".join(str(t) for t in sorted({s.source_tier for s in resp.sources})) or None
         await self._record(req, resp.message_id, asked_at, classify_text, resp.status, len(resp.sources),
-                           bool(a.pii_types), started)
+                           bool(a.pii_types), started, used_tiers)
         return resp
 
     async def _faq_metric(self, req, outcome, started):
@@ -433,7 +488,7 @@ class ChatService:
             except Exception as exc:  # noqa: BLE001
                 log.warning("faq metric failed error=%s", type(exc).__name__)
 
-    async def _record(self, req, message_id, asked_at, text, status, n_sources, pii, started) -> None:
+    async def _record(self, req, message_id, asked_at, text, status, n_sources, pii, started, used_tiers) -> None:
         if self.d.analytics is None:
             return
         try:
@@ -441,7 +496,7 @@ class ChatService:
                 self.d.analytics.record_interaction,
                 conversation_id=req.conversation_id, message_id=message_id, asked_at=asked_at,
                 classification_text=text, answer_status=status, source_count=n_sources, pii_detected=pii,
-                latency_ms=int((time.perf_counter() - started) * 1000),
+                latency_ms=int((time.perf_counter() - started) * 1000), evidence_tiers=used_tiers,
             )
         except Exception as exc:  # noqa: BLE001 - analytics must never break the chatbot
             log.error("analytics record_failed error=%s", type(exc).__name__)
@@ -457,6 +512,8 @@ class ChatService:
         reason = "answered"
         hits: list[RetrievedChunk] = []
 
+        tiered = False
+
         async def insufficient(why: str, top: float = 0.0, model=None):
             nonlocal reason
             reason = why
@@ -466,7 +523,9 @@ class ChatService:
                 self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
                 return done(self._response(req, text, "answered", sources=[_source(1, source)],
                                            notices=notices, model=model), top)
-            if not retrieval_retry:
+            # An uncited or ungrounded reply to sufficient primary evidence is not a reason for more paid calls;
+            # the lower tiers are consulted only when the model reports that this evidence is not enough.
+            if not retrieval_retry and (not tiered or why == "model_insufficient_evidence"):
                 return await self._handle(req, retrieval_retry=True, previous_evidence={h.chunk_id for h in hits})
             return done(no_evidence(model), top)
 
@@ -498,12 +557,22 @@ class ChatService:
             and re.search(r"\b(?:now|today|abhi|aaj)\b|अभी|आज", normalized)
             and re.search(r"\b(?:open|working|closed|down|chalu)\b|चालू|खुल[ाे]|बंद|काम कर", normalized)
         )
-        if a.live_status or gate_status:
+        history = self._history(req)
+        plan = self._plan(question, history)
+        flight = next((f for f in plan.facets if f.route.eligibility and f.scope == "trial"), None)
+        # "Is my flight 6E … eligible?" asks about the documented list; "is it delayed?" stays live.
+        listed = bool(flight and self.d.retriever.primary and not _REALTIME.search(normalized))
+        real_time = (a.live_status and not listed) or (
+            any(f.route.flights for f in plan.facets) and _REALTIME.search(normalized) and not flight)
+        if real_time or gate_status:
             reason = "live_operation_request"
             return done(self._response(req, MSG_LIVE, "live_status", notices=notices))
         supplemental = None
         expired = None
-        topic_key = supplemental_topic(question, intent)
+        general = general_topic(question, qwen=req.provider == "novita") if s.general_knowledge_enabled and not a.pii_types else None
+        # Tier 1 (or newer official evidence replacing it) answers at least one part of the question.
+        tiered = bool((plan.used or plan.expired or listed) and not general and not a.action_request)
+        topic_key = None if tiered else supplemental_topic(question, intent)
         if self.d.knowledge and topic_key and not a.pii_types and not a.action_request:
             try:
                 with anyio.move_on_after(0.35):
@@ -513,9 +582,36 @@ class ChatService:
             except Exception as exc:  # noqa: BLE001
                 log.warning("supplemental lookup failed error=%s", type(exc).__name__)
         trial = bool(supplemental and topic_key == TRIAL_TOPIC)
-        if restriction := restricted_request(question, published_trial=trial or bool(expired)):
+        if restriction := restricted_request(question, published_trial=trial or bool(expired or self.d.retriever.primary),
+                                             documented=tiered):
             reason = "restricted_account_or_policy_request"
             return done(self._response(req, restriction, "insufficient_evidence", notices=notices))
+
+        primary = self.d.retriever.primary
+        if tiered and primary and not (window_open := self.d.retriever.window_open()):
+            await self._apply_replacement(plan)
+        if tiered and primary:
+            focus, guidance = "", ""  # no provider-specific document pinning: all three share this evidence
+            route = plan.facets[0] if len(plan.facets) == 1 else None
+            if (route and route.scope == "trial" and route.route.pure and route.status != "superseded"
+                    and (route.route.specific or route.route.generic or route.route.unspecified) and primary.ends
+                    and (route.historical or not mentions_after(question, primary.ends))):
+                active = window_open
+                if answer := route_answer(self.d.retriever, route, req.locale, active=active):
+                    reason = "documented_flight_list"
+                    text, cited = answer
+                    self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                    status = "answered" if active or route.historical else "insufficient_evidence"
+                    return done(self._response(req, text, status, notices=notices,
+                                               sources=[_source(i, c) for i, c in enumerate(cited, 1)]))
+            if plan.expired and not plan.used and not plan.open:
+                reason = "trial_source_expired"
+                window = primary.window_record or primary.summary
+                response = self._response(
+                    req, re.sub(r"([.।])", r" [1]\1", ended_note(primary.ends, req.locale), count=1),
+                    "insufficient_evidence", notices=notices, sources=[_source(1, self.d.retriever.record_hit(window))])
+                self.d.conversations.append(req.conversation_id, question, _strip_markers(response.answer))
+                return done(response)
 
         if self.d.knowledge and topic_key == AIRPORT_TOPIC and not a.pii_types and not a.action_request:
             reason = "dated_airport_coverage"
@@ -530,8 +626,8 @@ class ChatService:
             response.answer = text
             return done(response)
 
-        topic = general_topic(question, qwen=req.provider == "novita")
-        if topic and s.general_knowledge_enabled and not a.pii_types:
+        topic = general
+        if topic:
             # Definition requests are distinct from nearby troubleshooting FAQs.
             # If no approved source actually defines the term, use the narrow general mode.
             stable_extension = topic in {"digilocker", "e-passport", "boarding pass QR code", "biometric verification"}
@@ -541,7 +637,6 @@ class ChatService:
                 reason = "allowlisted_general_definition"
                 return done(await self._general_answer(req, topic, notices))
 
-        history = self._history(req)
         retrieval_query = question
         prev_user = next((t.content for t in reversed(history) if t.role == "user"), None)
         if prev_user and _is_follow_up(question):
@@ -557,7 +652,9 @@ class ChatService:
                              *(INTENT_TERMS[t] for t in old_topics[-4:] if t)])
         if summary and _is_follow_up(question) and not query_intent(question):
             retrieval_query = summary + " " + retrieval_query
-        search = self.d.retriever.retry_search if retrieval_retry else self.d.retriever.search
+        # A trial question the document does not answer must not fall back to domestic-only rules.
+        search = partial(self.d.retriever.retry_search if retrieval_retry else self.d.retriever.lower,
+                         facet=plan.facets[0] if len(plan.facets) == 1 else None)
         if focus in {"introduction", "children"}:
             targets = {
                 "introduction": (
@@ -578,7 +675,15 @@ class ChatService:
                     return preferred[:top_k]
                 pinned = {hit.chunk_id for hit in preferred}
                 return (preferred + [hit for hit in ordinary_search(query, top_k) if hit.chunk_id not in pinned])[:top_k]
-        if trial:
+        if tiered:
+            candidates = self.d.retriever.complete(plan, await self._supplements(plan), s.retrieval_top_k)
+            if retrieval_retry:  # the first evidence was not enough: continue down the tiers
+                have = {c.chunk_id for c in candidates}
+                candidates += [c for c in self.d.retriever.lower(question, s.context_top_k, facet=plan.facets[0])
+                               if c.chunk_id not in have]
+            hits = select_context(candidates, s.rag_expanded_context_token_budget if len(plan.facets) > 1 or retrieval_retry
+                                  else s.context_token_budget, max(s.context_top_k, len(plan.facets)) + retrieval_retry)
+        elif trial:
             candidates = hits = [supplemental]
         elif s.rag_context_optimization_enabled:
             expand = retrieval_retry or intent in {"airport_catalog", "airport_planned"}
@@ -595,10 +700,12 @@ class ChatService:
             hits = select_context(candidates, s.context_token_budget, s.context_top_k)
         if supplemental and not trial:
             hits = select_context([supplemental, *hits], s.context_token_budget, s.context_top_k)
-        log.info("chat retrieval provider=%s locale=%s retry=%s candidates=%d selected=%d",
-                 req.provider, req.locale, retrieval_retry, len(candidates), len(hits))
+        log.info("chat retrieval provider=%s locale=%s retry=%s candidates=%d selected=%d tiers=%s facets=%s",
+                 req.provider, req.locale, retrieval_retry, len(candidates), len(hits),
+                 ",".join(str(t) for t in sorted({h.tier for h in hits})) or "-",
+                 ",".join(f"{f.scope}:{f.status}" for f in plan.facets))
         same_evidence = retrieval_retry and {h.chunk_id for h in hits} == (previous_evidence or set())
-        if same_evidence and (not hits or intent not in SCOPED_INTENTS and focus not in {"airport_retention", "children"}):
+        if same_evidence and (tiered or not hits or intent not in SCOPED_INTENTS and focus not in {"airport_retention", "children"}):
             reason = "retry_no_new_evidence"
             return done(no_evidence())
         if not hits and intent == "service_cost":
@@ -634,7 +741,8 @@ class ChatService:
                 messages.append({"role": "assistant", "content": "[Earlier reply — not evidence; current evidence overrides it] " + content})
             else:
                 messages.append({"role": t.role, "content": t.content})
-        turn = build_user_turn(question, evidence, compact=s.rag_context_optimization_enabled, trial=trial)
+        turn = build_user_turn(question, evidence, compact=s.rag_context_optimization_enabled, trial=trial,
+                               primary=tiered)
         if s.conversational_answers_enabled:
             turn += "\nLead with the answer in everyday language. Use 1–4 sentences for simple questions. Avoid source narration."
         if same_evidence:
@@ -681,10 +789,14 @@ class ChatService:
             log.warning("chat ungrounded_answer_blocked")
             return await insufficient("no_valid_citations", top, result.model)
 
+        # Reviewed trial evidence (tier 1, or a verified official trial record) may state availability.
+        current = frozenset({0}) if trial else frozenset(
+            i for i, h in enumerate(hits) if tiered and (h.tier == 1 or (h.tier == 2 and h.category == TRIAL_TOPIC)))
         # Sentence-level grounding: every factual sentence must be supported by the evidence it cites.
         grounded = ground_answer(
             checked.text, {k: hit - 1 for k, hit in enumerate(checked.cited, 1)}, [h.text for h in hits],
-            verified_current=frozenset({0}) if trial else frozenset(),
+            verified_current=current,
+            historical=frozenset(i for i, h in enumerate(hits) if h.extra.get("historical")),
         )
         if grounded.dropped or grounded.reattributed or grounded.removed_markers:
             log.info("chat grounding dropped=%d reattributed=%d removed_markers=%d",
@@ -712,7 +824,7 @@ class ChatService:
         scope_target = 3 if focus == "connectivity" else int(focus == "digilocker_comparison" and not verified_wallet)
         scope_score = qwen_scope_score(focus, checked.text)
         scoped_complete = scoped_answer_complete(intent, checked.text, question)
-        if not trial and not retrieval_retry and (not scoped_complete or scope_score < scope_target):
+        if not trial and not tiered and not retrieval_retry and (not scoped_complete or scope_score < scope_target):
             log.info("chat fallback_decision provider=%s locale=%s intent=%s reason=missing_documented_scope retry=False",
                      req.provider, req.locale, intent)
             try:
@@ -750,7 +862,7 @@ class ChatService:
         if any(c.time_sensitive for c in cited_chunks):
             notices.append(NOTICE_TIME_SENSITIVE)
 
-        gap = "" if trial else evidence_gap(intent, req.locale)
+        gap = "" if trial or tiered else evidence_gap(intent, req.locale)
         if intent in {"download_cost", "service_cost"} and any(
             pricing_claim(h.text.partition("\nA: ")[2] if h.question else h.text) for h in cited_chunks
         ):
@@ -759,19 +871,28 @@ class ChatService:
             gap = ""
         if gap:
             checked.text += "\n\n" + gap
-        qualification = "" if trial else snapshot_note(cited_chunks, req.locale, documented_policy=intent in {
+        noted = [c for c in cited_chunks if c.tier == 3] if tiered else cited_chunks
+        qualification = "" if trial else snapshot_note(noted, req.locale, documented_policy=not tiered and intent in {
             "airport_retention", "international_scope", "epassport_scope",
         })
         if qualification:
-            if intent in {"international_scope", "epassport_scope"}:
+            if not tiered and intent in {"international_scope", "epassport_scope"}:
                 checked.text = qualification + "\n\n" + checked.text
             else:
                 checked.text += "\n\n" + qualification
+        if tiered and primary and primary.starts and primary.ends:
+            if any(c.extra.get("historical") for c in cited_chunks):
+                checked.text = history_note(primary.starts, primary.ends, req.locale) + "\n\n" + checked.text
+            elif plan.expired:  # another part of the question was about the closed trial
+                checked.text += "\n\n" + ended_note(primary.ends, req.locale)
+            elif (mentions_after(question, primary.ends) and not any(f.status == "superseded" for f in plan.facets)
+                  and any(f.scope == "trial" for f in plan.facets)):
+                checked.text += "\n\n" + after_note(primary.ends, req.locale)
         reason = "documented_snapshot" if qualification else "grounded_answer"
         self.d.conversations.append(req.conversation_id, question, _strip_markers(checked.text))
         # A lead qualification can coexist with useful, grounded partial guidance.
-        partial = intent in {"download_cost", "connectivity", "epassport_scope"}
-        status = "insufficient_evidence" if _DECLINE.match(checked.text) and not partial else "answered"
+        partial_ok = intent in {"download_cost", "connectivity", "epassport_scope"}
+        status = "insufficient_evidence" if _DECLINE.match(checked.text) and not partial_ok else "answered"
         if trial and supplemental:
             normalized_answer = normalize_query(checked.text)
             conditions = []

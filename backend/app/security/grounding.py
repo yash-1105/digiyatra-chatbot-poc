@@ -50,6 +50,10 @@ _DECLINE = re.compile(
     r"(is|are|was|were) not (listed|mentioned|specified|included|stated|available in the)|no [\w\s-]{1,40} (is|are) (listed|mentioned|given|provided))\b"
 )
 _MARKER = re.compile(r"\[(\d+)\]")
+_VERSION = re.compile(r"(?<![\w.])\d+(?:\.\d+){2,}(?![\w.]*\d)")
+_PRESENT = re.compile(r"\b(?:currently|now|today|still|is available|are available|can use|is eligible|are eligible)\b")
+_NEGATED = re.compile(r"\b(?:not|no|never|cannot|can't|isn't|aren't|doesn't|don't|without)\b")
+_YES_NO = re.compile(r"^Q:(?P<q>.*?)(?:\n| )A:\s*(?P<lead>yes|no)\b", re.I | re.S)
 _NUMBER = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?(?![\w.])")
 _SENTENCE_END = re.compile(r"(?<=[.!?।])\s+(?=\S)")
 _LIST_PREFIX = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+")
@@ -105,6 +109,9 @@ def _support(words: set[str], evidence_tokens: set[str]) -> float:
 
 
 def _numbers_ok(sentence: str, evidence_texts: list[str]) -> bool:
+    pool = " ".join(evidence_texts)
+    if any(v not in _VERSION.findall(pool) for v in _VERSION.findall(_MARKER.sub(" ", concepts(sentence)))):
+        return False
     nums = {n.replace(",", "") for n in _NUMBER.findall(_MARKER.sub(" ", concepts(sentence)))}
     if not nums:
         return True
@@ -184,9 +191,11 @@ def _polarity_ok(sentence: str, evidence: str, *, verified_current=False) -> boo
 
 
 def ground_answer(text: str, marker_to_hit: dict[int, int], evidence: list[str],
-                  *, verified_current: frozenset[int] = frozenset()) -> GroundingResult:
+                  *, verified_current: frozenset[int] = frozenset(),
+                  historical: frozenset[int] = frozenset()) -> GroundingResult:
     """`text` uses [n] markers; marker_to_hit maps n -> 0-based evidence index. Returns re-numbered text."""
-    ev_tokens = [evidence_tokens(e) for e in evidence]
+    base_tokens = [evidence_tokens(e) for e in evidence]
+    direct = {i: m for i in verified_current if (m := _YES_NO.match(evidence[i]))}
     res = GroundingResult(text="", cited_hits=[])
     pieces: list[str] = []
 
@@ -206,6 +215,17 @@ def ground_answer(text: str, marker_to_hit: dict[int, int], evidence: list[str],
             continue
         words = _content(body)
         factual = len(words) >= MIN_FACTUAL_TOKENS and not _ADVISORY.match(body) and not _DECLINE.match(body)
+        # "Q: Can X do Y? A: No." states the question's content with that polarity. It supports a claim only
+        # when the claim agrees with the direct Yes/No.
+        negative = bool(_NEGATED.search(concepts(body).lower().replace("’", "'")))
+        ev_tokens = [tokens | evidence_tokens(direct[i]["q"])
+                     if i in direct and (direct[i]["lead"].lower() == "no") == negative else tokens
+                     for i, tokens in enumerate(base_tokens)]
+        if historical and not negative and set(hits or range(len(evidence))) <= historical and _PRESENT.search(
+                concepts(body).lower()):
+            res.dropped += 1
+            res.details.append("dropped present-tense claim from ended evidence")
+            continue
         if any(not _polarity_ok(body, evidence[h], verified_current=h in verified_current) for h in (hits or list(range(len(evidence))))):
             factual = True
 

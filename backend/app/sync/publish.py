@@ -25,13 +25,13 @@ from app.db.models import KnowledgePublication, OfficialRecord
 from app.db.session import Database, utcnow
 from app.rag.embeddings import LexicalEmbedder
 from app.rag.multilingual import normalize_question
-from app.rag.store import META_FILE, KnowledgeIndex
+from app.rag.store import META_FILE, OFFICIAL, KnowledgeIndex
 from app.sync import retention
 
 log = logging.getLogger(__name__)
 
 OFFICIAL_PREFIX = "official:"
-INDEX_SCHEMA = "2026-11-30-official-v3-retention"
+INDEX_SCHEMA = "2026-12-01-source-tiers-v4"
 SERVABLE = "verified"
 PRUNE_GRACE_S = 60
 TIME_SENSITIVE_TOPICS = {"international_trial", "airport_coverage", "announcements", "policy"}
@@ -83,6 +83,10 @@ def record_chunk(r: OfficialRecord, order: int) -> dict:
         "platform": r.platform,
         "start_s": str(r.start_s) if r.start_s is not None else None,
         "retain_until": until.isoformat(timespec="seconds") if (until := retention.serve_until(r)) else None,
+        "source_id": r.source_id, "source_tier": OFFICIAL, "document_type": kind, "authority": r.authority,
+        # Only a date stated by the source may outrank the primary document; never our own fetch date.
+        "publication_date": r.updated_on or r.published_on, "source_version": str(r.version),
+        "applicable_topics": [r.topic],
     }
 
 
@@ -232,7 +236,8 @@ class PublishedKnowledge:
             digest = serving_version(pub, records)
             if digest == self.version:
                 return False
-            chunks, corpus = load_corpus(self.s.knowledge_corpus_dir)
+            chunks, corpus = load_corpus(self.s.knowledge_corpus_dir,
+                                         production=self.s.environment == "production")
             parent = self.s.index_dir.parent
             target = parent / f"{self.s.index_dir.name}-pub{pub.id if pub else 0}-{(digest or 'base')[:8]}-{os.getpid()}"
             if target.exists():

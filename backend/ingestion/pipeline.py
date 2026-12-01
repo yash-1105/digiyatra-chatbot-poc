@@ -24,15 +24,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ingestion.chunker import chunk_record
-from ingestion.manifest import Manifest, load_manifest
-from ingestion.models import Chunk, ParsedRecord, Record
+from ingestion.manifest import FileRule, Manifest, load_manifest
+from ingestion.models import APPROVED, INDEXABLE, LOCAL_TEST, Chunk, ParsedRecord, Record
 from ingestion.parsers.csv_parser import parse_csv
 from ingestion.parsers.docx_parser import parse_docx
 from ingestion.parsers.markdown import parse_markdown
+from ingestion.parsers.structured_faq import document_date, parse_structured_faq
 from ingestion.qc import find_metric_conflicts, find_shared_passages, time_markers
 from ingestion.sanitize import apply_drop_patterns, normalise_for_hash, sanitize_text
 
 SUPPORTED = {".md": "markdown", ".docx": "docx", ".csv": "csv"}
+PRIMARY_ORDER = 5000  # record order base of primary documents: legacy records keep their original order
 
 
 @dataclass
@@ -92,7 +94,7 @@ def _doc_title(path: Path, parsed: list[ParsedRecord], raw_text: str) -> str:
     return stem.replace("_", " ").replace("-", " ").strip().title() or path.name
 
 
-def _parse(path: Path, rule_patterns: list[str]) -> tuple[list[ParsedRecord], str, int]:
+def _parse(path: Path, rule_patterns: list[str], structured: bool = False) -> tuple[list[ParsedRecord], str, int]:
     kind = SUPPORTED[path.suffix.lower()]
     if kind == "docx":
         parsed = parse_docx(path)
@@ -103,7 +105,7 @@ def _parse(path: Path, rule_patterns: list[str]) -> tuple[list[ParsedRecord], st
         lines, dropped = apply_drop_patterns(raw.splitlines(), rule_patterns)
         raw = "\n".join(lines)
     if kind == "markdown":
-        return parse_markdown(raw), raw, dropped
+        return (parse_structured_faq if structured else parse_markdown)(raw), raw, dropped
     tmp_path = path  # CSV is parsed from file; drop patterns not used for CSV in this manifest
     return parse_csv(tmp_path), raw, dropped
 
@@ -115,6 +117,42 @@ def _redact_terms(text: str, terms: list[str]) -> tuple[str, int]:
         text, n = re.subn(re.escape(term), "[name removed]", text, flags=re.I)
         total += n
     return text, total
+
+
+def _primary_meta(rule: FileRule, pr: ParsedRecord, record_id: str, parents: dict[str, str]) -> dict:
+    """Explicit source-tier metadata of one record of a primary document."""
+    p = rule.primary
+    assert p is not None
+    heading = pr.question or pr.extra.get("parent") or pr.section_path[-1]
+    meta: dict = {
+        "source_id": p.source_id, "source_tier": 1, "document_type": p.document_type, "authority": p.authority,
+        "publication_date": p.publication_date, "source_version": p.source_version, "language": p.language,
+        "supersedes": list(p.supersedes),
+        "applicable_topics": sorted({t for h in (*pr.section_path, heading) for t in p.topics.get(h, [])}),
+        "scope": next((s for s, headings in p.scopes.items() if heading in headings), "trial"),
+        "effective_from": None, "expires_on": None,
+    }
+    if heading not in p.stable:  # claim-level applicability: only trial-bound records expire
+        meta |= {"effective_from": p.effective_from, "expires_on": p.expires_on}
+    if pr.record_type == "route_row":
+        meta |= {"parent_id": parents[pr.extra["parent"]],
+                 "route": {k: pr.extra[k] for k in ("airline", "origin", "destination", "flight")}}
+    elif pr.question:
+        parents[pr.question] = record_id
+    return meta
+
+
+def _check_primary(path: Path, sha: str, rule: FileRule, raw: str, parsed: list[ParsedRecord]) -> None:
+    p = rule.primary
+    assert p is not None
+    if sha != p.source_sha256:
+        raise ValueError(f"{path.name}: SHA-256 differs from the manifest; a new version needs its own review")
+    if document_date(raw) != p.publication_date:
+        raise ValueError(f"{path.name}: document date differs from the manifest")
+    headings = {h for pr in parsed for h in (*pr.section_path, pr.question) if h}
+    configured = {*p.stable, *p.topics, *(h for hs in p.scopes.values() for h in hs)}
+    if missing := configured - headings:
+        raise ValueError(f"{path.name}: {len(missing)} manifest heading(s) are not in the document")
 
 
 def _render_document(fr: FileReport, title: str, recs: list[Record]) -> str:
@@ -157,7 +195,10 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
     titles: dict[str, str] = {}
     order = 0
 
-    for path in discover(raw_dir):
+    # Legacy files first, in their original order. Primary or unlisted files can never renumber them.
+    paths = sorted(discover(raw_dir), key=lambda p: not manifest.rule_for(p.name).in_manifest
+                   or manifest.rule_for(p.name).primary is not None)
+    for path in paths:
         data = path.read_bytes()
         sha = hashlib.sha256(data).hexdigest()
         rule = manifest.rule_for(path.name)
@@ -189,7 +230,12 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
             review.append({"file": path.name, "reason": fr.reason})
             continue
 
-        parsed, raw_text, dropped_lines = _parse(path, rule.drop_patterns)
+        parsed, raw_text, dropped_lines = _parse(path, rule.drop_patterns, rule.primary is not None)
+        if rule.primary:
+            _check_primary(path, sha, rule, raw_text, parsed)
+            order = max(order, PRIMARY_ORDER)
+            seen_record_hash = {}  # a primary answer is never dropped as a duplicate of a legacy one
+        parents: dict[str, str] = {}
         # QC scans the ORIGINAL content (before manifest drops) so removed claims are still compared.
         original = raw_text if not dropped_lines else path.read_text(encoding="utf-8-sig")
         qc_texts[path.name] = (fr.status, original)
@@ -240,7 +286,7 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
             ]
             rec_status = fr.status
             rec_hash = hashlib.sha256(normalise_for_hash(f"{question or ''} {text}").encode()).hexdigest()
-            if rec_status == "approved":
+            if rec_status in INDEXABLE:
                 if rec_hash in seen_record_hash:
                     fr.duplicate_records_removed += 1
                     review.append(
@@ -253,8 +299,14 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
                     continue
                 seen_record_hash[rec_hash] = path.name
             order += 1
+            stem = rule.primary.source_id if rule.primary else re.sub(r"[^a-z0-9]+", "-", path.stem.lower()).strip("-")
+            record_id = f"{stem}-{idx:03d}"
+            tier_meta = _primary_meta(rule, pr, record_id, parents) if rule.primary else {}
+            if rule.primary:  # dated by its own window, not by words such as "currently"
+                time_sensitive = bool(tier_meta["expires_on"])
+                verification = rule.verification_status or "not_applicable"
             rec = Record(
-                record_id=f"{re.sub(r'[^a-z0-9]+', '-', path.stem.lower()).strip('-')}-{idx:03d}",
+                record_id=record_id,
                 source_file=path.name,
                 doc_title=title,
                 section_path=section_path,
@@ -271,6 +323,7 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
                 urls=sorted(set(urls)),
                 redactions=dict(red),
                 order=order,
+                tier_meta=tier_meta,
             )
             doc_records.append(rec)
 
@@ -279,8 +332,11 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
         fr.redactions = dict(redactions)
         all_records.extend(doc_records)
         joined = "\n".join(f"{r.question or ''} {r.text}" for r in doc_records)
-        if fr.status == "approved":
+        if fr.status == APPROVED:
             approved_texts[path.name] = joined
+        if fr.status == LOCAL_TEST:
+            review.append({"file": path.name, "reason": "Primary document awaiting approval: local testing only, "
+                           "withheld from production (`python -m app.cli approve-source`)."})
 
         if fr.status == "review_required" and rule.in_manifest:
             review.append({"file": path.name, "reason": rule.reason or "Marked review_required in manifest."})
@@ -303,10 +359,10 @@ def run_pipeline(raw_dir: Path, curated_dir: Path, manifest_path: Path, write: b
     chunks: list[Chunk] = []
     seen_chunk: set[str] = set()
     for rec in all_records:
-        if rec.approval_status != "approved":
+        if rec.approval_status not in INDEXABLE:
             continue
         for ch in chunk_record(rec):
-            if ch.content_hash in seen_chunk:
+            if ch.content_hash in seen_chunk and not rec.tier_meta:
                 continue
             seen_chunk.add(ch.content_hash)
             chunks.append(ch)
@@ -386,7 +442,9 @@ def render_report(result: IngestionResult) -> str:
         f"- Records extracted (all statuses): **{len(result.records)}** "
         f"(approved: {sum(1 for r in result.records if r.approval_status == 'approved')})",
         f"- FAQ question/answer pairs (approved): **{sum(f.faq_pairs for f in approved)}**",
-        f"- Retrieval chunks (approved only): **{len(result.chunks)}**",
+        f"- Retrieval chunks: **{len(result.chunks)}** (approved: "
+        f"{sum(c.approval_status == APPROVED for c in result.chunks)}, local testing only: "
+        f"{sum(c.approval_status != APPROVED for c in result.chunks)})",
         f"- Duplicate records removed: **{sum(f.duplicate_records_removed for f in result.files)}**; "
         f"duplicate files: **{status_counts.get('duplicate', 0)}**",
         f"- Approved records with time-sensitive claims: **{result.qc['time_sensitive_approved_records']}**",

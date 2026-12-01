@@ -105,8 +105,23 @@ def index(tmp_path_factory, chunks) -> KnowledgeIndex:
 
 
 @pytest.fixture(scope="session")
-def retriever(index) -> Retriever:
+def full_retriever(index) -> Retriever:
     return Retriever(index, index.load_embedder())
+
+
+@pytest.fixture(scope="session")
+def legacy_retriever(tmp_path_factory, chunks) -> Retriever:
+    """Only the original approved corpus: what production serves while the primary document awaits approval."""
+    idx = KnowledgeIndex(tmp_path_factory.mktemp("lancedb-legacy"), "knowledge_chunks")
+    idx.build([c for c in chunks if c.get("source_tier") != 1], LexicalEmbedder())
+    return Retriever(idx, idx.load_embedder())
+
+
+@pytest.fixture
+def retriever(request) -> Retriever:
+    """The full local corpus; tests marked ``pending_approval`` run on the approved-only corpus."""
+    pending = request.node.get_closest_marker("pending_approval")
+    return request.getfixturevalue("legacy_retriever" if pending else "full_retriever")
 
 
 def make_settings(tmp_path: Path, **overrides) -> Settings:
@@ -169,7 +184,7 @@ def fake_sarvam() -> FakeSarvam:
 
 
 @pytest.fixture
-def app_factory(tmp_path, retriever):
+def app_factory(tmp_path, retriever, request):
     from fastapi.testclient import TestClient
 
     from app.main import create_app
@@ -180,7 +195,10 @@ def app_factory(tmp_path, retriever):
 
         upgrade(settings.database_url)  # idempotent
         llm = llm or (fake or FakeSarvam()).client(max_retries=settings.sarvam_max_retries)
-        app = create_app(settings, retriever=retriever, llm=llm)
+        # Production refuses the local-test document, so production-mode apps use the approved-only corpus.
+        production = settings.environment == "production"
+        app = create_app(settings, llm=llm,
+                         retriever=request.getfixturevalue("legacy_retriever") if production else retriever)
         return TestClient(app)
 
     return _make

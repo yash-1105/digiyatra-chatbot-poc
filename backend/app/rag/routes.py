@@ -1,0 +1,346 @@
+"""Exact matching of flights, airlines and airports against the documented trial list.
+
+The eligible rows come ONLY from the indexed primary document (``route_row`` chunks). The dictionaries
+below are public geography (IATA codes, spellings): they say nothing about eligibility. Nothing here
+is live: a match means "on the documented list", never "operating today".
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field, replace
+
+from app.rag.query import normalize_query
+
+# IATA code: (English name, Hindi name, in India, other spellings). Hindi spellings are normalised to
+# English by app.rag.multilingual before matching.
+AIRPORTS: dict[str, tuple[str, str, bool, tuple[str, ...]]] = {
+    "DEL": ("Delhi", "दिल्ली", True, ("new delhi", "dilli", "indira gandhi international")),
+    "BOM": ("Mumbai", "मुंबई", True, ("bombay", "chhatrapati shivaji")),
+    "BLR": ("Bengaluru", "बेंगलुरु", True, ("bangalore", "banglore", "bengalore", "kempegowda")),
+    "HYD": ("Hyderabad", "हैदराबाद", True, ("hydrabad", "rajiv gandhi international")),
+    "MAA": ("Chennai", "चेन्नई", True, ("madras", "chenai")),
+    "COK": ("Cochin", "कोच्चि", True, ("kochi", "kochin", "nedumbassery")),
+    "ATQ": ("Amritsar", "अमृतसर", True, ("amritsir",)),
+    "CCU": ("Kolkata", "कोलकाता", True, ("calcutta",)),
+    "AMD": ("Ahmedabad", "अहमदाबाद", True, ()),
+    "GOI": ("Goa", "गोवा", True, ("dabolim", "mopa")),
+    "PNQ": ("Pune", "पुणे", True, ()),
+    "JAI": ("Jaipur", "जयपुर", True, ()),
+    "LKO": ("Lucknow", "लखनऊ", True, ()),
+    "TRV": ("Thiruvananthapuram", "तिरुवनंतपुरम", True, ("trivandrum",)),
+    "CCJ": ("Kozhikode", "कोझिकोड", True, ("calicut",)),
+    "CNN": ("Kannur", "कन्नूर", True, ()),
+    "GAU": ("Guwahati", "गुवाहाटी", True, ()),
+    "VNS": ("Varanasi", "वाराणसी", True, ()),
+    "IXC": ("Chandigarh", "चंडीगढ़", True, ()),
+    "PAT": ("Patna", "पटना", True, ()),
+    "TRZ": ("Tiruchirappalli", "तिरुचिरापल्ली", True, ("trichy",)),
+    "NMI": ("Navi Mumbai", "नवी मुंबई", True, ()),
+    "CMB": ("Colombo", "कोलंबो", False, ("sri lanka",)),
+    "DXB": ("Dubai", "दुबई", False, ()),
+    "MLE": ("Malé", "माले", False, ("maldives",)),
+    "KUL": ("Kuala Lumpur", "कुआलालंपुर", False, ("kualalumpur", "malaysia")),
+    "SHJ": ("Sharjah", "शारजाह", False, ("sharja",)),
+    "BKK": ("Bangkok", "बैंकॉक", False, ("suvarnabhumi",)),
+    "HKT": ("Phuket", "फुकेत", False, ("phuket island", "fuket", "puket")),
+    "DOH": ("Doha", "दोहा", False, ("qatar",)),
+    "KWI": ("Kuwait City", "कुवैत सिटी", False, ("kuwait",)),
+    "AUH": ("Abu Dhabi", "अबू धाबी", False, ()),
+    "SIN": ("Singapore", "सिंगापुर", False, ()),
+    "LHR": ("London", "लंदन", False, ("heathrow",)),
+    "JFK": ("New York", "न्यूयॉर्क", False, ()),
+    "SFO": ("San Francisco", "सैन फ़्रांसिस्को", False, ()),
+    "ORD": ("Chicago", "शिकागो", False, ()),
+    "YYZ": ("Toronto", "टोरंटो", False, ()),
+    "YVR": ("Vancouver", "वैंकूवर", False, ()),
+    "FRA": ("Frankfurt", "फ़्रैंकफ़र्ट", False, ()),
+    "CDG": ("Paris", "पेरिस", False, ()),
+    "AMS": ("Amsterdam", "एम्स्टर्डम", False, ()),
+    "MEL": ("Melbourne", "मेलबर्न", False, ()),
+    "SYD": ("Sydney", "सिडनी", False, ()),
+    "HKG": ("Hong Kong", "हांगकांग", False, ("hongkong",)),
+    "NRT": ("Tokyo", "टोक्यो", False, ()),
+    "KTM": ("Kathmandu", "काठमांडू", False, ("nepal",)),
+    "DAC": ("Dhaka", "ढाका", False, ()),
+    "MCT": ("Muscat", "मस्कट", False, ("oman",)),
+    "BAH": ("Bahrain", "बहरीन", False, ()),
+    "RUH": ("Riyadh", "रियाद", False, ()),
+    "JED": ("Jeddah", "जेद्दा", False, ()),
+    "IST": ("Istanbul", "इस्तांबुल", False, ()),
+    "DPS": ("Bali", "बाली", False, ("denpasar",)),
+    "SGN": ("Ho Chi Minh City", "हो ची मिन्ह सिटी", False, ("ho chi minh",)),
+    "HAN": ("Hanoi", "हनोई", False, ()),
+    "MRU": ("Mauritius", "मॉरीशस", False, ()),
+}
+COUNTRIES = {"thailand": ("BKK", "HKT"), "uae": ("DXB", "SHJ", "AUH")}
+AIRLINES: dict[str, tuple[str, str, str]] = {  # code: (name, Hindi name, spelling pattern)
+    "IX": ("Air India Express", "एयर इंडिया एक्सप्रेस", r"air india express"),
+    "AI": ("Air India", "एयर इंडिया", r"air ?india"),
+    "6E": ("IndiGo", "इंडिगो", r"indi ?go|6e"),
+    "QP": ("Akasa Air", "अकासा एयर", r"akasa(?: air)?"),
+    "SG": ("SpiceJet", "स्पाइसजेट", r"spice ?jet"),
+    "UK": ("Vistara", "विस्तारा", r"vistara"),
+    "EK": ("Emirates", "एमिरेट्स", r"(?<!arab )emirates"),
+    "QR": ("Qatar Airways", "क़तर एयरवेज़", r"qatar airways"),
+    "EY": ("Etihad", "एतिहाद", r"etihad(?: airways)?"),
+    "SQ": ("Singapore Airlines", "सिंगापुर एयरलाइंस", r"singapore airlines?"),
+    "TG": ("Thai Airways", "थाई एयरवेज़", r"thai airways"),
+    "LH": ("Lufthansa", "लुफ्थांसा", r"lufthansa"),
+    "BA": ("British Airways", "ब्रिटिश एयरवेज़", r"british airways"),
+    "UL": ("SriLankan Airlines", "श्रीलंकन एयरलाइंस", r"sri ?lankan(?: airlines?)?"),
+    "MH": ("Malaysia Airlines", "मलेशिया एयरलाइंस", r"malaysia airlines?"),
+    "G9": ("Air Arabia", "एयर अरेबिया", r"air arabia"),
+    "FZ": ("flydubai", "फ़्लाईदुबई", r"fly ?dubai"),
+    "WY": ("Oman Air", "ओमान एयर", r"oman air"),
+    "GF": ("Gulf Air", "गल्फ़ एयर", r"gulf air"),
+    "KU": ("Kuwait Airways", "कुवैत एयरवेज़", r"kuwait airways"),
+    "AK": ("AirAsia", "एयरएशिया", r"air ?asia"),
+}
+_CODE_OF = {name.lower(): code for code, (name, _, _) in AIRLINES.items()}
+
+_PLACES: dict[str, frozenset[str]] = {alias: frozenset({code})
+                                      for code, (name, _, _, more) in AIRPORTS.items() for alias in (name.lower(), *more)}
+_PLACES |= {name: frozenset(codes) for name, codes in COUNTRIES.items()}
+_PLACE = re.compile(r"(?<![\w])(" + "|".join(re.escape(p) for p in sorted(_PLACES, key=len, reverse=True)) + r")(?![\w])")
+# "Male" is also an English word: only a destination position counts ("to Male", not "male passengers").
+_MALE = re.compile(r"(?<=\bto )male\b(?!\s+(?:passengers?|child\w*|travell?ers?|adults?|persons?))|\bmale(?= (?:maldives|ke liye|flight))")
+
+_FLIGHT = re.compile(r"(?<![\w])(" + "|".join(c.lower() for c in AIRLINES) + r")[\s-]*0*(\d{3,4})(?![\w])")
+_BARE_FLIGHT = re.compile(r"\b(?:flights?(?: (?:number|no\.?|num))?|indi ?go(?: flight)?|air ?india(?: flight)?)\s*#?\s*(\d{3,4})(?![\w])")
+_YEAR = re.compile(r"20[2-3]\d")
+_ORIGIN_BEFORE = re.compile(r"\b(?:from|depart\w*(?: from)?|leav\w*|out of|ex|at|in)\s+(?:the\s+)?$")
+_ORIGIN_AFTER = re.compile(r"\s*(?:\([a-z]{3}\)\s*)?(?:airport\s*)?(?:(?:se|to)\b|से(?:\s|$)|→|->|–|-(?=\s*[a-z]))")
+_DEST_BEFORE = re.compile(r"(?:\b(?:to|into|towards|for|reach)|→|->|–|-)\s*(?:the\s+)?$")
+_DEST_AFTER = re.compile(r"\s*(?:airport\s*)?(?:ke liye|के लिए|jaa?n[ea]|jaa?|जा\w*|tak\b|तक)")
+_VIA_BEFORE = re.compile(r"\b(?:via|through|(?:connecting|layover|stopover|transit|change planes|stop)\s+(?:in|at|via|through))\s+$")
+TRANSIT = re.compile(r"\b(?:transits?|(?<!data )transfers?|(?<!internet )connecting|layovers?|stopovers?|via|one[- ]stop)\b")
+ARRIVAL = re.compile(r"\b(?:arrivals?|arriving|inbound|return(?:ing)? (?:flight|journey|trip)|coming back|landing in india)\b")
+_ELIGIBLE = re.compile(
+    r"\b(?:eligib\w*|cover(?:ed|s)?|includ\w+|part of|listed|participat\w*|allowed|valid|support\w*|available|applicable|"
+    r"applies|apply|qualif\w*|works?|working)\b|\b(?:can|sakt[aei]|could|may)\b.{0,60}\b(?:use|using|avail|fly|digi yatra)\b|"
+    r"\b(?:use|avail|digi yatra)\b.{0,60}\b(?:can|sakt[aei])\b|\bwhich\b.{0,40}\b(?:flights?|routes?|airlines?)\b")
+_LISTING = re.compile(r"\b(?:airlines?|routes?|flights?)\b")
+_ALL = re.compile(r"\b(?:all|every|any|each)\b")
+_MY_FLIGHT = re.compile(r"\b(?:my|this|a particular|our)\s+(?:international\s+)?(?:flight|route|journey)\b")
+# The question is (also) about something other than list membership: answer with full evidence instead.
+_OTHER = re.compile(
+    r"\bboarding gates?\b|\bpre-?sha\b|\bpesc\b|\bterminal entry\b|\btouch ?points?\b|\bchild\w*|\bminors?\b|\binfants?\b|"
+    r"\bvisa\b|\bnfc\b|\bchip\b|\bscan\w*|\bupload\w*|\bboarding pass\b|\bbaggage\b|\bluggage\b|\bcredentials?\b|\baadhaar\b|"
+    r"\blicen[cs]e\b|\bstatus\b|\bstatuses\b|\breject\w*|\bpending\b|\bnotif\w*|\bdelet\w*|\bdata\b|\bprivacy\b|\bstor(?:ed?|age)\b|"
+    r"\bimmigration\b|\bdocuments?\b|\bmandatory\b|\bversion\b|\bdownload\w*|\bregist\w*|\bforeign\w*|\bemail\b|\bfeedback\b|"
+    r"\berrors?\b|\bwhen\b|\bhow\b(?! about)|\bwhy\b|\bphysical\b|\bextend\w*|\bextension\b|\bcontinu\w*|\bwho\b")
+
+
+@dataclass(frozen=True)
+class Route:
+    airline: str           # airline code
+    origin: str
+    destination: str | None  # None = every (direct international) destination
+    flight: str | None       # digits only; None = every flight number
+    text: str                # the exact documented row
+
+    @property
+    def label(self) -> str:
+        return f"{self.airline} {self.flight}" if self.flight else ""
+
+
+@dataclass
+class RouteQuery:
+    airlines: list[str] = field(default_factory=list)
+    flights: list[tuple[str | None, str]] = field(default_factory=list)  # (airline code or None, digits)
+    origins: list[frozenset[str]] = field(default_factory=list)
+    destinations: list[frozenset[str]] = field(default_factory=list)
+    transit: bool = False
+    arrival: bool = False
+    every: bool = False      # "are ALL IndiGo flights …"
+    generic: bool = False    # "which airlines and flights are eligible?"
+    unspecified: bool = False  # "is my flight eligible?" without any detail
+    eligibility: bool = False
+    pure: bool = False       # only asks about list membership
+
+    @property
+    def specific(self) -> bool:
+        return bool(self.airlines or self.flights or self.origins or self.destinations)
+
+    @property
+    def domestic(self) -> bool:
+        """An India-to-India journey."""
+        return bool(self.origins and self.destinations) and all(
+            AIRPORTS[c][2] for group in (*self.origins, *self.destinations) for c in group)
+
+    @property
+    def foreign_place(self) -> bool:
+        return any(not AIRPORTS[c][2] for group in (*self.origins, *self.destinations) for c in group)
+
+
+def parse_route_query(text: str) -> RouteQuery:
+    q = normalize_query(text)
+    r = RouteQuery()
+    work = q
+
+    def blank(m: re.Match) -> str:
+        return " " * len(m.group())
+
+    for m in _FLIGHT.finditer(q):
+        if not (_YEAR.fullmatch(m.group(2)) and m.group(1).isalpha()):
+            r.flights.append((m.group(1).upper(), m.group(2)))
+            work = work[:m.start()] + blank(m) + work[m.end():]
+    for m in _BARE_FLIGHT.finditer(work):
+        if not _YEAR.fullmatch(m.group(1)):
+            r.flights.append((None, m.group(1)))
+    for code, (_, _, pattern) in AIRLINES.items():
+        if re.search(rf"(?<!\w)(?:{pattern})(?!\w)", work):
+            r.airlines.append(code)
+            work = re.sub(rf"(?<!\w)(?:{pattern})(?!\w)", blank, work)
+    for code, _ in r.flights:
+        if code and code not in r.airlines:
+            r.airlines.append(code)
+    # IATA codes: upper case in the original text, or a lower-case "del to hkt" pair.
+    codes = {c for c in re.findall(r"(?<![A-Za-z])([A-Z]{3})(?![A-Za-z])", text) if c in AIRPORTS}
+    if pair := re.search(r"\b([a-z]{3})\s*(?:to|se|→|->|–|-)\s*([a-z]{3})\b", work):
+        if all(g.upper() in AIRPORTS for g in pair.groups()):
+            codes |= {g.upper() for g in pair.groups()}
+    spans = [(m.start(), m.end(), _PLACES[m.group(1)]) for m in _PLACE.finditer(work)]
+    spans += [(m.start(), m.end(), frozenset({"MLE"})) for m in _MALE.finditer(work)]
+    for code in codes:
+        spans += [(m.start(), m.end(), frozenset({code})) for m in re.finditer(rf"(?<!\w){code.lower()}(?!\w)", work)]
+    unknown: list[frozenset[str]] = []
+    for start, end, group in sorted(spans):
+        before, after = work[max(0, start - 30):start], work[end:end + 20]
+        if re.search(r"\($", before) and any(group <= known for known in (*r.origins, *r.destinations, *unknown)):
+            continue  # "Chennai (MAA)": the same airport named twice
+        if _VIA_BEFORE.search(before):
+            r.transit = True
+        elif _DEST_BEFORE.search(before) and not (before.rstrip().endswith("for") and all(AIRPORTS[c][2] for c in group)):
+            r.destinations.append(group)
+        elif _ORIGIN_AFTER.match(after):
+            r.origins.append(group)
+        elif _DEST_AFTER.match(after):
+            r.destinations.append(group)
+        elif _ORIGIN_BEFORE.search(before):
+            r.origins.append(group)
+        else:
+            unknown.append(group)
+    for group in unknown:  # direct departures only: an Indian airport is the origin, a foreign one the destination
+        if group in (*r.origins, *r.destinations):
+            continue
+        (r.origins if all(AIRPORTS[c][2] for c in group) else r.destinations).append(group)
+    for group in [g for g in r.origins if not any(AIRPORTS[c][2] for c in g)]:
+        if not r.destinations:  # "in Phuket" describes where the passenger is going
+            if not re.search(r"\bfrom\b|\bse\b|से", work):
+                r.origins.remove(group)
+                r.destinations.append(group)
+    r.transit = r.transit or bool(TRANSIT.search(work))
+    foreign_origin = any(not AIRPORTS[c][2] for g in r.origins for c in g)
+    r.arrival = foreign_origin or bool(ARRIVAL.search(work))
+    r.eligibility = bool(_ELIGIBLE.search(work))
+    r.every = bool(_ALL.search(work))
+    r.generic = not r.specific and r.eligibility and bool(_LISTING.search(work)) and bool(
+        re.search(r"\b(?:which|what|list|all|any|every)\b", work))
+    r.unspecified = not r.specific and not r.generic and r.eligibility and bool(_MY_FLIGHT.search(q))
+    r.pure = r.eligibility and not _OTHER.search(work)
+    return r
+
+
+def merge_route_query(current: RouteQuery, previous: RouteQuery | None) -> RouteQuery:
+    """Resolve a short follow-up ("What about from Mumbai?") against the user's previous route question."""
+    if previous is None or not current.specific or not previous.specific:
+        return current
+    if current.flights:  # a new flight number replaces the whole previous journey
+        return replace(current, eligibility=True, pure=current.pure or previous.pure)
+    airlines = current.airlines or previous.airlines
+    return replace(current, airlines=airlines, origins=current.origins or previous.origins,
+                   destinations=current.destinations or previous.destinations, eligibility=True,
+                   pure=current.pure or previous.pure)
+
+
+@dataclass
+class RouteVerdict:
+    """kind: listed | not_listed | mismatch | airline | origin | transit | arrival | details | list"""
+    kind: str
+    rows: list[Route] = field(default_factory=list)
+    flight: tuple[str | None, str] | None = None
+    airline: str | None = None   # the airline the verdict is about, when named
+    origin: str | None = None
+    destination: str | None = None
+
+
+class RouteTable:
+    def __init__(self, rows: list[Route]) -> None:
+        self.rows = rows
+        self.airlines = list(dict.fromkeys(r.airline for r in rows))
+        self.origins = list(dict.fromkeys(r.origin for r in rows))
+        self.places = set(self.origins) | {r.destination for r in rows if r.destination}
+
+    @classmethod
+    def from_chunks(cls, chunks: list[dict]) -> RouteTable:
+        rows = []
+        for c in chunks:
+            data = c["route"] if isinstance(c["route"], dict) else json.loads(c["route"])
+            origin = re.fullmatch(r"([A-Z]{3}) \(.+\)", data["origin"])
+            dest = re.fullmatch(r"([A-Z]{3}) \(.+\)", data["destination"])
+            flight = re.fullmatch(r"([A-Z0-9]{2}) (\d{3,4})", data["flight"])
+            airline = _CODE_OF.get(data["airline"].lower())
+            if (airline is None or origin is None or (dest is None) != (data["destination"] == "All")
+                    or (flight is None) != (data["flight"] == "All") or (flight and flight.group(1) != airline)
+                    or origin.group(1) not in AIRPORTS or (dest and dest.group(1) not in AIRPORTS)):
+                raise ValueError("Route row cannot be interpreted exactly; fix the document or the matcher")
+            rows.append(Route(airline, origin.group(1), dest.group(1) if dest else None,
+                              flight.group(2) if flight else None, c["text"]))
+        return cls(rows)
+
+    def _select(self, q: RouteQuery, *, airline: str | None = None) -> list[Route]:
+        return [r for r in self.rows
+                if (airline is None or r.airline == airline)
+                and (not q.origins or any(r.origin in g for g in q.origins))
+                and (not q.destinations or r.destination is None or any(r.destination in g for g in q.destinations))]
+
+    def match(self, q: RouteQuery) -> list[RouteVerdict]:
+        """One verdict per flight (or one for the whole question). Never extrapolates beyond a row."""
+        one = lambda groups: next(iter(groups[0])) if len(groups) == 1 and len(groups[0]) == 1 else None  # noqa: E731
+        origin, dest = one(q.origins), one(q.destinations)
+        if q.transit:
+            return [RouteVerdict("transit", origin=origin, destination=dest)]
+        if q.arrival:
+            return [RouteVerdict("arrival", origin=origin, destination=dest)]
+        out: list[RouteVerdict] = []
+        for code, number in q.flights:
+            # Without a code, the airline named in the question (or the only listed flight with that number).
+            named = code or next((a for a in q.airlines), None)
+            listed = [r for r in self.rows if r.flight == number and (named is None or r.airline == named)]
+            base = dict(flight=(named, number), airline=named, origin=origin, destination=dest)
+            if listed:
+                row = listed[0]
+                ok = (all(a == row.airline for a in q.airlines) and all(row.origin in g for g in q.origins)
+                      and all(row.destination in g for g in q.destinations))
+                out.append(RouteVerdict("listed" if ok else "mismatch", [row], **base | {"airline": row.airline}))
+            elif named and named not in self.airlines:
+                out.append(RouteVerdict("airline", **base))
+            elif named and (blanket := [r for r in self.rows if r.airline == named and r.flight is None]):
+                fits = [r for r in blanket if any(r.origin in g for g in q.origins)]
+                kind = "listed" if fits else ("not_listed" if q.origins else "details")
+                out.append(RouteVerdict(kind, fits or blanket, **base))
+            else:
+                out.append(RouteVerdict("not_listed" if named else "details", **base))
+        if out:
+            return out
+        for code in q.airlines:
+            if code not in self.airlines:
+                out.append(RouteVerdict("airline", airline=code, origin=origin, destination=dest))
+        known = [a for a in q.airlines if a in self.airlines]
+        if out and not known:
+            return out
+        if q.unspecified:
+            return [RouteVerdict("details")]
+        if q.origins and not any(o in self.origins for g in q.origins for o in g):
+            return [*out, RouteVerdict("origin", origin=origin, destination=dest)]
+        for code in known or [None]:
+            rows = self._select(q, airline=code)
+            narrowed = bool(q.origins or q.destinations)
+            kind = ("listed" if narrowed else "list") if rows else "not_listed"
+            if not rows and code:
+                rows = [r for r in self.rows if r.airline == code]
+            out.append(RouteVerdict(kind, rows, airline=code, origin=origin, destination=dest))
+        return out

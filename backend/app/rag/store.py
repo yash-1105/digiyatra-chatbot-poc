@@ -12,6 +12,7 @@ import lancedb
 import pyarrow as pa
 
 from app.rag.embeddings import Embedder, LexicalEmbedder
+from ingestion.models import INDEXABLE
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +28,24 @@ _STR_FIELDS = [
     "source_kind", "platform", "start_s",
     # YouTube API-derived chunks only: hidden from this UTC time on (checked on every request).
     "retain_until",
+    # Source-tier metadata (Task 4). Lists and route rows are stored as JSON text.
+    "source_id", "document_type", "authority", "publication_date", "source_version", "supersedes",
+    "applicable_topics", "scope", "parent_id", "route",
 ]
+
+# Source priority: 1 = primary document, 2 = verified official record, 3 = original approved corpus.
+PRIMARY, OFFICIAL, LEGACY = 1, 2, 3
+_INDEXABLE_SQL = "approval_status IN (" + ", ".join(f"'{s}'" for s in INDEXABLE) + ")"
+
+
+def tier_of(chunk: dict) -> int:
+    if chunk.get("source_tier"):
+        return int(chunk["source_tier"])
+    return OFFICIAL if str(chunk.get("source_file", "")).startswith(("official:", "supplement:")) else LEGACY
+
+
+def _text(value):
+    return value if value is None or isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
 def _schema(dim: int) -> pa.Schema:
@@ -38,6 +56,7 @@ def _schema(dim: int) -> pa.Schema:
             pa.field("conflict_ids", pa.list_(pa.string())),
             pa.field("urls", pa.list_(pa.string())),
             pa.field("order", pa.int64()),
+            pa.field("source_tier", pa.int64()),
             pa.field("vector", pa.list_(pa.float32(), dim)),
         ]
     )
@@ -80,7 +99,7 @@ class KnowledgeIndex:
 
     def _write_meta(self, embedder: Embedder, extra: dict | None = None) -> None:
         tbl = self._db.open_table(self.table_name)
-        rows = tbl.to_arrow().select(["source_file", "approval_status"]).to_pylist()
+        rows = tbl.to_arrow().select(["source_file", "approval_status", "source_tier"]).to_pylist()
         meta = {
             "embedder": embedder.describe(),
             "updated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -88,6 +107,7 @@ class KnowledgeIndex:
             "document_count": len({r["source_file"] for r in rows}),
             "documents": sorted({r["source_file"] for r in rows}),
             "approval_statuses": sorted({r["approval_status"] for r in rows}),
+            "chunks_by_tier": {str(t): sum(r["source_tier"] == t for r in rows) for t in sorted({r["source_tier"] for r in rows})},
         }
         if extra:
             meta.update(extra)
@@ -98,12 +118,13 @@ class KnowledgeIndex:
         vectors = embedder.embed_documents([c["embed_text"] for c in chunks])
         rows = []
         for c, v in zip(chunks, vectors):
-            row = {f: c.get(f) for f in _STR_FIELDS}
+            row = {f: _text(c.get(f)) for f in _STR_FIELDS}
             row.update(
                 time_sensitive=bool(c.get("time_sensitive")),
                 conflict_ids=list(c.get("conflict_ids") or []),
                 urls=list(c.get("urls") or []),
                 order=int(c.get("order", 0)),
+                source_tier=tier_of(c),
                 vector=[float(x) for x in v],
             )
             rows.append(row)
@@ -111,10 +132,11 @@ class KnowledgeIndex:
 
     def build(self, chunks: list[dict], embedder: Embedder, extra_meta: dict | None = None) -> int:
         """Drop and recreate the table from scratch."""
-        if any(c.get("approval_status") != "approved" for c in chunks):
+        if any(c.get("approval_status") not in INDEXABLE for c in chunks):
             raise ValueError("Refusing to index non-approved chunks.")
         if isinstance(embedder, LexicalEmbedder):
-            embedder.fit([c["embed_text"] for c in chunks])
+            # Primary records have their own matcher: they must not shift the other tiers' term weights.
+            embedder.fit([c["embed_text"] for c in chunks if tier_of(c) != PRIMARY] or [c["embed_text"] for c in chunks])
             embedder.save(self.index_dir / LEXICAL_FILE)
         rows = self._rows(chunks, embedder)
         table = pa.Table.from_pylist(rows, schema=_schema(embedder.dim))
@@ -129,7 +151,7 @@ class KnowledgeIndex:
         """Insert or update chunks by chunk_id (lexical IDF statistics stay fixed until a full rebuild)."""
         if not chunks:
             return 0
-        if any(c.get("approval_status") != "approved" for c in chunks):
+        if any(c.get("approval_status") not in INDEXABLE for c in chunks):
             raise ValueError("Refusing to index non-approved chunks.")
         tbl = self._db.open_table(self.table_name)
         data = pa.Table.from_pylist(self._rows(chunks, embedder), schema=_schema(embedder.dim))
@@ -160,12 +182,16 @@ class KnowledgeIndex:
         tbl = self.table()
         cols = [c for c in tbl.schema.names if c != "vector"]
         rows = tbl.to_arrow().select(cols).to_pylist()
-        return [r for r in rows if r["approval_status"] == "approved"] if approved_only else rows
+        return [r for r in rows if r["approval_status"] in INDEXABLE] if approved_only else rows
 
-    def vector_search(self, vector: list[float], limit: int, approved_only: bool = True) -> list[dict]:
+    def vector_search(self, vector: list[float], limit: int, approved_only: bool = True,
+                      tiers: frozenset[int] | None = None) -> list[dict]:
         q = self.table().search(vector).distance_type("cosine").limit(limit)
-        if approved_only:
-            q = q.where("approval_status = 'approved'", prefilter=True)
+        where = [_INDEXABLE_SQL] if approved_only else []
+        if tiers:
+            where.append(f"source_tier IN ({', '.join(str(int(t)) for t in sorted(tiers))})")
+        if where:
+            q = q.where(" AND ".join(where), prefilter=True)
         rows = q.to_list()
         for r in rows:
             r.pop("vector", None)

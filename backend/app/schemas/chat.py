@@ -50,6 +50,8 @@ class Source(BaseModel):
     platform: str | None = None
     published_on: str | None = None
     timestamp_s: int | None = None
+    # Internal evaluation/analytics only (not displayed): 1 primary, 2 verified official, 3 original corpus.
+    source_tier: int = 3
 
 
 class ChatResponse(BaseModel):

@@ -88,6 +88,7 @@ class InteractionEvent(Base):
     source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pii_detected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    evidence_tiers: Mapped[str | None] = mapped_column(String(8))  # source tiers of the cited evidence, e.g. "1,2"
 
     __table_args__ = (
         Index("ix_events_asked_at", "asked_at"),

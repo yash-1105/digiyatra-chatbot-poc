@@ -41,11 +41,24 @@ def general_topic(question: str, *, qwen: bool = False) -> str | None:
     return None
 
 
-def restricted_request(question: str, *, published_trial: bool = False) -> str | None:
-    """Claims requiring live/account access or unapproved policies never use pretrained knowledge."""
+def restricted_request(question: str, *, published_trial: bool = False, documented: bool = False) -> str | None:
+    """Claims requiring live/account access or unapproved policies never use pretrained knowledge.
+
+    ``documented``: the primary document covers the question. "My ePassport" or "my flight" is then an
+    ordinary question about its published rules, while drafts and account access stay refused."""
     q = normalize_query(question)
+    if documented:
+        if re.search(r"\b(?:draft|unreleased|internal|confidential|unapproved|secret|leaked)\b|"
+                     r"\bprivate (?:draft|documents?|files?|faq|notes?)\b", q):
+            return (
+                "I can't verify current international availability or eligibility, or confirm an international trial. "
+                "Please check the official Digi Yatra website and your airline before relying on it for an international journey. "
+                "https://www.digiyatrafoundation.com/"
+            )
+        if re.search(r"\b(?:check|confirm|access|look up)\b.{0,40}\bmy\b.{0,40}\b(?:account|upload|boarding pass|booking|history)\b", q):
+            return "I can't access your account or check your uploads. Open Digi Yatra to check your boarding pass and account details."
     international = re.search(r"\b(international|abroad|overseas|e[- ]?passport|dy-?ipt)\b", q)
-    if international and (
+    if not documented and international and (
         re.search(r"\b(draft|unreleased|internal|confidential|private|unapproved|secret|leaked|my e[- ]?passport|my passport|my flight|my booking)\b", q)
         or (not published_trial and re.search(r"\b(pilot|trial|dy-?ipt)\b", q))
     ):
@@ -54,7 +67,7 @@ def restricted_request(question: str, *, published_trial: bool = False) -> str |
             "Please check the official Digi Yatra website and your airline before relying on it for an international journey. "
             "https://www.digiyatrafoundation.com/"
         )
-    if re.search(
+    if not documented and re.search(
         r"\b(check|confirm|see|show|access)\b.{0,55}\bmy\b.{0,50}\b(account|upload|boarding pass|booking|history)\b", q
     ):
         return "I can't access your account or check your uploads. Open Digi Yatra to check your boarding pass and account details."

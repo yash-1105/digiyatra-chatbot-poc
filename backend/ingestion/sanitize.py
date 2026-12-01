@@ -13,6 +13,7 @@ ALLOWED_LINK_DOMAINS = (
     "youtu.be",
     "play.google.com",
     "apps.apple.com",
+    "passportindia.gov.in",
 )
 
 # Organisational mailboxes that are published contact points (not personal data).
@@ -73,6 +74,8 @@ def sanitize_text(text: str) -> tuple[str, list[str], Counter]:
 
     def _link(m: re.Match) -> str:
         label, url = m.group(1), m.group(2)
+        if url.startswith("mailto:"):
+            return label  # the address itself is checked below
         if _domain_allowed(url, ALLOWED_LINK_DOMAINS):
             kept_urls.append(url)
             return url if label.strip() == url else f"{label} ({url})"

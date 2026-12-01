@@ -15,6 +15,7 @@ def normalize_query(text: str) -> str:
         (r"\b(?:boarding[- ]?pass|bp)\b", "boarding pass"),
         (r"\b(?:aadhar|adhaar|adhar)\b", "aadhaar"),
         (r"\b(?:don't have|doesn't have|do not have|does not have|no)\s+(?:an?\s+)?aadhaar\b", "without aadhaar"),
+        (r"\bepassport(s?)\b", r"e-passport\1"),
         (r"\b(?:iphone|i-phone|ipad)\b", "ios"),
         (r"\bplaystore\b", "play store"),
         (r"\bappstore\b", "app store"),

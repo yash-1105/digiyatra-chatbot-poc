@@ -26,6 +26,7 @@ def ask(client, question, **extra):
     }).json()
 
 
+@pytest.mark.pending_approval
 def test_gap_verify_review_retrieve_and_expire(app_factory, monkeypatch):
     calls = []
 

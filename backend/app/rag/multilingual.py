@@ -7,6 +7,35 @@ import unicodedata
 
 # Query synonyms and claim concepts. Unknown Devanagari words remain visible to validation.
 TERMS = {
+    # Task 4: trial vocabulary, destinations and flight questions.
+    "बीटा": "betatest", "लेट": "late", "ईपासपोर्ट": "e-passport", "ई–पासपोर्ट": "e-passport", "इंटरनेशनल": "international",
+    "कोलंबो": "colombo", "दुबई": "dubai", "माले": "malé", "कुआलालंपुर": "kuala lumpur", "कुआला लंपुर": "kuala lumpur",
+    "शारजाह": "sharjah", "बैंकॉक": "bangkok", "बैंकाक": "bangkok", "फुकेत": "phuket", "फुकेट": "phuket", "दोहा": "doha",
+    "कुवैत": "kuwait", "सिंगापुर": "singapore", "लंदन": "london", "बेंगलूरु": "bengaluru", "बैंगलोर": "bengaluru",
+    "बंगलौर": "bengaluru", "बॉम्बे": "mumbai", "कोलकाता": "kolkata", "पुणे": "pune", "गोवा": "goa", "जयपुर": "jaipur",
+    "एयर इंडिया एक्सप्रेस": "air india express", "अकासा": "akasa", "स्पाइसजेट": "spicejet", "एमिरेट्स": "emirates",
+    "रूट": "route", "रूटों": "routes", "मार्ग": "route", "मार्गों": "routes", "फ्लाइट्स": "flights", "फ़्लाइट": "flight",
+    "ट्रांजिट": "transit", "ट्रांज़िट": "transit", "ट्रांसफर": "transfer", "ट्रांसफ़र": "transfer", "कनेक्टिंग": "connecting",
+    "आगमन": "arrival", "आने वाली": "arriving", "डायरेक्ट": "direct", "सीधी": "direct",
+    "भाग ले": "participate", "भाग": "participate", "हिस्सा": "participate", "योग्य": "eligible", "पात्रता": "eligibility",
+    "संस्करण": "version", "वर्जन": "version", "वर्ज़न": "version", "न्यूनतम": "minimum", "कब": "when", "क्यों": "why",
+    "खत्म": "end", "ख़त्म": "end", "शुरू": "start", "तारीख": "date", "तारीख़": "date", "वैधता": "expiry",
+    "चिप वाला": "chip", "चिप-युक्त": "chip-enabled", "बनाऊँ": "create", "बनाऊं": "create", "बनाएं": "create",
+    "बनाएँ": "create", "बनाना": "create", "बनाने": "create", "जोड़ूँ": "add", "जोड़ूं": "add", "जोड़ने": "add",
+    "जोड़ सकती": "can add", "जोड़ सकते": "can add", "ड्राइविंग लाइसेंस": "driving licence", "लाइसेंस": "licence",
+    "रिजेक्टेड": "rejected", "रिजेक्ट": "rejected", "अस्वीकृत": "rejected", "पेंडिंग": "pending", "लंबित": "pending",
+    "स्टेटस": "status", "स्थिति": "status", "मतलब": "meaning", "अर्थ": "meaning", "टाइमलाइन": "timeline",
+    "नोटिफिकेशन": "notifications", "नोटिफ़िकेशन": "notifications", "सूचनाएँ": "notifications", "सूचनाएं": "notifications",
+    "नॉट फॉर बोर्डिंग": "not for boarding", "अस्थायी": "temporary", "केबिन": "cabin", "सामान": "baggage", "बैगेज": "baggage",
+    "दस्तावेज़ जाँच": "document check", "दस्तावेज़ जांच": "document check", "दस्तावेज़ों की जाँच": "document check",
+    "दस्तावेज़ों की जांच": "document check", "डॉक्यूमेंट चेक": "document check", "डॉक्यूमेंट": "document",
+    "जांच": "check", "भौतिक": "physical", "फिजिकल": "physical", "फ़िज़िकल": "physical", "असली": "physical",
+    "साथ रखना": "carry", "ले जाना": "carry", "बोर्डिंग गेट": "boarding gate", "प्री-एसएचए": "pre-sha", "पीईएससी": "pesc",
+    "वीज़ा": "visa", "वीजा": "visa", "अलग": "different separate", "डिलीट होता": "deleted", "मिटाया": "deleted",
+    "मिटा": "delete", "हटाया": "deleted", "पुष्टि": "confirmation", "पावती": "acknowledgement",
+    "दिखाई": "visible", "रोक": "stop", "बंद कर": "stop", "वापस ले": "revoke", "ईमेल": "email", "फीडबैक": "feedback",
+    "फ़ीडबैक": "feedback", "प्रतिक्रिया": "feedback", "रिपोर्ट": "report", "धारक": "holders", "धारकों": "holders",
+    "वीसी": "credential", "क्रेडेंशियल्स": "credentials", "इनेबल": "enabled", "पढ़ना": "read", "गाइड": "guide",
     # Task 3 additions (expanded Hindi evaluation): channels, announcements, consent, deletion, Smart Share.
     "शिकायत": "complaint", "फ़ोटो": "photo", "फ़ॉलो": "follow", "फॉलो": "follow", "यूट्यूब": "youtube",
     "चैनल": "channel", "घोषणाएँ": "announcements", "घोषणाएं": "announcements", "घोषणा": "announcement",
@@ -340,6 +369,14 @@ TERMS = {
     "पिछले": "previous",
 }
 HINGLISH = {
+    # Task 4: trial questions in romanised Hindi.
+    "use karne ke fayde": "benefits", "istemal karne ke fayde": "benefits", "bhaag": "participate", "hissa": "participate", "banau": "create", "banaun": "create", "banaye": "create",
+    "banana hai": "create", "jodu": "add", "jod sakta": "can add", "jod sakti": "can add", "jod sakte": "can add",
+    "matlab": "meaning", "kyun": "why", "kyon": "why", "kyu": "why", "shuru": "start", "khatam hoga": "end",
+    "saamaan": "baggage", "saman": "baggage", "le jana": "carry", "saath rakhna": "carry", "asli": "physical",
+    "hata sakta": "can delete", "delete hota": "deleted", "delete hoga": "deleted", "dikh": "visible",
+    "band kar": "stop", "kis kis": "which", "kin": "which", "konse": "which", "kaunsi": "which", "kaun si": "which",
+    "kaun sa": "which", "konsi": "which", "kaun kaun si": "which", "tareekh": "date", "alag": "different separate",
     "muft": "free", "paise": "money", "farak": "difference", "fark": "difference",
     "vifal": "fail", "fail ho jaye": "fail", "chehra": "face",
     "videshi": "foreign", "udaan": "flight", "gharelu": "domestic",
@@ -395,7 +432,7 @@ HINGLISH = {
     "kya karu": "what should i do", "kya karun": "what should i do", "kya kare": "what should i do",
     "kya karein": "what should i do", "hatana": "delete", "hataye": "delete", "jodna": "add",
     "dikhao": "show", "dikha": "show", "batao": "tell", "samjhane wala": "explaining",
-    "kab": "when", "khatam": "end", "chalega": "continue", "shikayat": "complaint", "sampark": "contact",
+    "kab": "when", "khatam": "end", "chalega": "work", "shikayat": "complaint", "sampark": "contact",
     "surakshit": "safe", "rakhta": "keep", "rakhti": "keep", "kitne time": "how long", "kitne din": "how long",
     "mausam": "weather", "purani": "old", "naye": "new", "nayi": "new",
 }
@@ -404,21 +441,34 @@ HINDI_STOP = {"करता"} | set(
 )
 
 
+# Hinglish "beta" means son; a product in Beta does not.
+_BETA_PHASE = re.compile(r"\b(?<=\bin )beta\b|\b(?<=\bas )beta\b|(?<=\()beta(?=\))|\bbeta(?=\s+(?:version|phase|test|stage|feature|trial|mode)\b)", re.I)
+
+
 def digits(text: str) -> str:
     text = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) not in {"Cf", "Cs"} and (unicodedata.category(c) != "Cc" or c in "\n\r\t"))
     return "".join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in text)
 
 
+def _compiled(terms: dict[str, str]) -> tuple[dict[str, str], re.Pattern]:
+    return terms, re.compile(
+        r"(?<![\w\u0900-\u0963\u0971-\u097f])("
+        + "|".join(re.escape(k) for k in sorted(terms, key=len, reverse=True))
+        + r")(?![\w\u0900-\u0963\u0971-\u097f])",
+        re.I,
+    )
+
+
+# Compiled once: one search normalises hundreds of passages.
+_CONCEPTS = {True: _compiled(TERMS | HINGLISH), False: _compiled(TERMS)}
+
+
 def concepts(text: str, *, hinglish: bool = True) -> str:
     text = digits(text).replace("’", "'")
     text = "".join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in text)
-    terms = TERMS | (HINGLISH if hinglish else {})
-    pattern = (
-        r"(?<![\w\u0900-\u0963\u0971-\u097f])("
-        + "|".join(re.escape(k) for k in sorted(terms, key=len, reverse=True))
-        + r")(?![\w\u0900-\u0963\u0971-\u097f])"
-    )
-    return re.sub(pattern, lambda m: terms[m.group(0).lower()], text, flags=re.I)
+    text = _BETA_PHASE.sub("betatest", text)
+    terms, pattern = _CONCEPTS[hinglish]
+    return pattern.sub(lambda m: terms[m.group(0).lower()], text)
 
 
 def normalize_question(text: str) -> str:

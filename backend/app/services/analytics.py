@@ -56,6 +56,7 @@ class AnalyticsService:
         source_count: int,
         pii_detected: bool,
         latency_ms: int | None,
+        evidence_tiers: str | None = None,
     ) -> None:
         """Record one exchange. `classification_text` must already be PII-redacted; it is NOT stored."""
         topic = "greeting" if answer_status == "greeting" else classify(classification_text)
@@ -77,7 +78,7 @@ class AnalyticsService:
                 conv.primary_topic = "greeting"
             s.add(InteractionEvent(message_id=message_id, conversation_id=conv.id, asked_at=asked_at, topic=topic,
                                    keywords=kw, answer_status=answer_status, source_count=source_count,
-                                   pii_detected=pii_detected, latency_ms=latency_ms))
+                                   pii_detected=pii_detected, latency_ms=latency_ms, evidence_tiers=evidence_tiers))
 
     def record_feedback(self, *, conversation_id: str, message_id: str, resolved: bool) -> FeedbackOutcome:
         """Explicit Yes/No. One feedback per assistant message; latest feedback sets the conversation status.
@@ -155,6 +156,9 @@ class AnalyticsService:
             out_of_scope = s.scalar(select(func.count()).select_from(InteractionEvent).where(
                 ev_range, InteractionEvent.answer_status == "out_of_scope")) or 0
 
+            tier_rows = s.execute(select(InteractionEvent.evidence_tiers, func.count()).where(
+                ev_range, InteractionEvent.evidence_tiers.isnot(None)).group_by(InteractionEvent.evidence_tiers)).all()
+
             day = func.date(Conversation.started_at)
             conv_daily = _by_day(s.execute(select(day, func.count()).where(in_range, Conversation.question_count > 0)
                                         .group_by(day)).all())
@@ -194,6 +198,7 @@ class AnalyticsService:
             "top_topics": [{"topic": t, "label": labels.get(t, t), "count": n} for t, n in top],
             "unanswered": unanswered_list,
             "out_of_scope_count": out_of_scope,
+            "evidence_tiers": {k: int(n) for k, n in sorted(tier_rows)},
             "daily": daily,
             "recent": [
                 {

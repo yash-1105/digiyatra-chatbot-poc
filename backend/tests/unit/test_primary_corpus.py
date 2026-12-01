@@ -1,0 +1,338 @@
+"""The REAL primary document, read from the private local files. Skipped when they are absent.
+
+Questions, expected passages and route rows are loaded at run time from git-ignored files, so this
+module contains none of the document's text.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from app.config import PROJECT_DIR
+from app.rag import clock
+from app.rag.routes import AIRLINES, AIRPORTS
+from app.rag.tiers import analyse
+from ingestion.corpus import load_corpus
+from tests.conftest import DEPLOY, HAS_RAW, MANIFEST, RAW
+
+CASES_FILE = PROJECT_DIR / "knowledge" / "evaluation" / "primary_faq_cases.json"
+SOURCE_ID = "intl-trial-faq"
+SOURCE_SHA256 = "100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab"
+LEGACY_SHA256 = "adff17c041920d01952e6ef56be0bfe9c18ddd3d79eb1a4aee3e5145c7b0e5e1"  # the original 119 chunks
+
+pytestmark = pytest.mark.skipif(not (HAS_RAW and CASES_FILE.exists()), reason="private primary document not present")
+CASES = json.loads(CASES_FILE.read_text()) if CASES_FILE.exists() else {"faqs": [], "overview": [], "critical": [], "negative": []}
+
+
+@pytest.fixture(autouse=True)
+def trial_day(monkeypatch):
+    from datetime import date
+
+    monkeypatch.setattr(clock, "india_today", lambda: date(2026, 12, 1))
+
+
+def evidence(retriever, question, previous=None):
+    plan = retriever.plan(question, [previous] if previous else [], follow_up=bool(previous))
+    return plan, retriever.complete(plan, {}, 5)
+
+
+def ids(hits):
+    return {h.extra.get("record_id") for h in hits}
+
+
+# ------------------------------------------------------------------------------------- integrity
+def test_source_hash_classification_and_pending_approval():
+    entry = json.loads(MANIFEST.read_text())["files"]
+    name = next(n for n, e in entry.items() if e.get("primary", {}).get("source_id") == SOURCE_ID)
+    assert hashlib.sha256((RAW / name).read_bytes()).hexdigest() == SOURCE_SHA256 == entry[name]["primary"]["source_sha256"]
+    approval = entry[name]["primary"]["approval"]
+    # No approval may exist without a named person, and none is claimed while it is pending.
+    assert (entry[name]["status"] == "approved") == bool(approval["approved_by"])
+    assert entry["FAQ_DY-IPT_Draft_26102026 1.docx"]["status"] == "draft"
+
+
+def test_corpus_keeps_every_legacy_chunk_byte_for_byte():
+    lines = (DEPLOY / "chunks.jsonl").read_text().splitlines(keepends=True)
+    legacy = [x for x in lines if "source_tier" not in json.loads(x)]
+    assert hashlib.sha256("".join(legacy).encode()).hexdigest() == LEGACY_SHA256
+    chunks, meta = load_corpus(DEPLOY)
+    assert len(legacy) == 119 and meta["chunks_by_tier"] == {"1": 57, "3": 119}
+    assert meta["chunk_count"] == len(chunks) == 176 and meta["document_count"] == 27
+    primary = [c for c in chunks if c.get("source_tier") == 1]
+    kinds = {k: sum(c["record_type"] == k for c in primary) for k in ("faq", "section", "route_row")}
+    assert kinds == {"faq": 37, "section": 5, "route_row": 15}
+    assert not any("content.ts" in c["text"] for c in primary)
+    assert "FAQ_DY-IPT_Draft_26102026 1.docx" in meta["excluded_documents"]
+
+
+def test_every_source_heading_answer_and_row_is_preserved():
+    raw = next(p for p in RAW.glob("*.md") if hashlib.sha256(p.read_bytes()).hexdigest() == SOURCE_SHA256).read_text()
+    chunks = [c for c in load_corpus(DEPLOY)[0] if c.get("source_tier") == 1]
+    headings = [x[4:] for x in raw.splitlines() if x.startswith("### ") and x.endswith("?")]
+    assert [c["question"] for c in chunks if c["question"]] == headings and len(headings) == 37
+    joined = "\n".join(c["text"] for c in chunks)
+    for line in raw.splitlines():
+        if line.startswith(("|", "- ", "1. ", "2. ")) and "](" not in line:
+            assert line in joined
+    rows = [c["text"] for c in chunks if c["record_type"] == "route_row"]
+    assert all(f"| {row} |" in raw for row in rows) and len(set(rows)) == 15
+
+
+# -------------------------------------------------------------------------------- all 37 questions
+VARIANTS = [(c, v) for c in CASES["faqs"] for v in ("original", "paraphrase", "hi", "hinglish")]
+
+
+@pytest.mark.parametrize("case,variant", VARIANTS, ids=[f"{c['record'][-3:]}-{v}" for c, v in VARIANTS])
+def test_every_faq_is_retrieved_in_every_wording(retriever, case, variant):
+    question = retriever.primary.by_record[case["record"]]["question"] if variant == "original" else case[variant]
+    _, hits = evidence(retriever, question)
+    assert case["record"] in ids(hits) and hits[0].tier == 1
+    # Named trial questions need nothing but the primary document.
+    if all(f.scope == "trial" for f in analyse(question)):
+        assert {h.tier for h in hits} == {1} and len(hits) <= 2 * len(analyse(question))
+
+
+FOLLOW_UPS = [c for c in CASES["faqs"] if "follow_up" in c]
+
+
+@pytest.mark.parametrize("case", FOLLOW_UPS, ids=[c["record"][-3:] for c in FOLLOW_UPS])
+def test_follow_up_questions(retriever, case):
+    f = case["follow_up"]
+    _, hits = evidence(retriever, f["question"], f["previous"])
+    assert case["record"] in ids(hits) and hits[0].tier == 1
+
+
+@pytest.mark.parametrize("case", CASES["overview"], ids=lambda c: c["question"][:40])
+def test_overview_guides_and_route_table(retriever, case):
+    _, hits = evidence(retriever, case["question"])
+    assert ids(hits) & set(case["any"]) and hits[0].tier == 1
+    for group in case.get("must", []):
+        assert any(x in " ".join(h.text for h in hits) for x in group.split("|"))
+
+
+@pytest.mark.parametrize("case", CASES["critical"], ids=lambda c: c["question"][:50])
+def test_critical_facts_have_their_exact_evidence(retriever, case):
+    _, hits = evidence(retriever, case["question"])
+    assert hits[0].tier == 1
+    text = "\n".join(h.text for h in hits if h.tier == 1)
+    for group in case["evidence"]:
+        assert any(x in text for x in group.split("|")), group
+    assert set(case.get("records", [])) <= ids(hits)
+
+
+@pytest.mark.parametrize("question", CASES["negative"])
+def test_uncovered_questions_are_not_answered_from_an_unrelated_trial_record(retriever, question):
+    plan, hits = evidence(retriever, question)
+    if any(h.tier == 1 for h in hits):  # related, but never presented as the complete answer
+        assert "helpdesk" in question
+    if all(f.scope != "trial" for f in plan.facets):
+        assert not plan.used
+
+
+@pytest.mark.parametrize("question", [
+    "Does Digi Yatra work for international flights?", "Is Digi Yatra available for international travel?",
+    "Does Digi Yatra support international flights?", "Is Digi Yatra supported on international flights?",
+    "Are international flights covered by Digi Yatra?", "Is international travel allowed with Digi Yatra?",
+    "Can I use Digi Yatra abroad?", "Is international Digi Yatra live now?", "Can I use Digi Yatra for international flights?",
+    "Tell me about the international trial", "Has Digi Yatra launched for international flights?",
+    "Can I use international Digi Yatra today?",
+    "क्या डिजी यात्रा अंतरराष्ट्रीय उड़ानों के लिए काम करती है?", "क्या डिजी यात्रा अंतरराष्ट्रीय यात्रा के लिए उपलब्ध है?",
+    "Kya Digi Yatra international flights ke liye kaam karta hai?", "Kya international flights mein Digi Yatra chalega?",
+])
+def test_general_availability_questions_get_the_document_summary(retriever, question):
+    plan, hits = evidence(retriever, question)
+    assert plan.facets[0].status == "covered"
+    assert hits[0].extra["record_id"] == retriever.primary.summary["record_id"], hits[0].extra["record_id"]
+
+
+def test_replaced_domestic_only_statements_are_unreachable(retriever):
+    for q in ("Can I use Digi Yatra for international flights?", "Can foreign citizens use Digi Yatra?", "e-passport roadmap"):
+        texts = " ".join(h.text for h in retriever.search(q, 10))
+        assert "available only for domestic flights" not in texts and "future roadmap" not in texts
+
+
+@pytest.mark.parametrize("question", [
+    "December 2026 ke baad international Digi Yatra chalega?", "Will international Digi Yatra continue after December 2026?",
+    "Will Digi Yatra work for international flights in January 2027?", "What happens after 31 December 2026?",
+])
+def test_questions_about_later_dates_get_the_trial_dates(retriever, question):
+    from app.rag.tiers import mentions_after
+
+    _, hits = evidence(retriever, question)
+    assert hits[0].extra["record_id"] == retriever.primary.window_record["record_id"]
+    assert mentions_after(question, retriever.primary.ends)
+
+
+# ---------------------------------------------------------------------------------- every table row
+def rows(retriever):
+    return retriever.primary.routes.rows
+
+
+def verdict(retriever, question):
+    facet = analyse(question)[0]
+    assert facet.scope == "trial" and facet.route.pure, question
+    return retriever.primary.routes.match(facet.route)[0]
+
+
+def test_every_row_matches_by_name_code_and_flight_number(retriever):
+    assert len(rows(retriever)) == 15
+    for r in rows(retriever):
+        airline, airline_hi, _ = AIRLINES[r.airline]
+        origin, origin_hi, _, aliases = AIRPORTS[r.origin]
+        if r.flight is None:
+            for q in (f"Are {airline} international departures from {origin} eligible?",
+                      f"Is {r.airline} 777 from {r.origin} eligible?",
+                      f"क्या {origin_hi} से {airline_hi} की अंतरराष्ट्रीय उड़ानें पात्र हैं?"):
+                v = verdict(retriever, q)
+                assert v.kind == "listed" and r in v.rows, q
+            continue
+        dest, dest_hi, _, _ = AIRPORTS[r.destination]
+        for q in (f"Is {airline} flight {r.label} from {origin} to {dest} eligible?",
+                  f"Is {r.airline}-{r.flight} eligible?", f"Is {airline} {r.flight} eligible?",
+                  f"Is {r.label} from {r.origin} to {r.destination} eligible?",
+                  f"क्या {origin_hi} से {dest_hi} की {airline_hi} {r.label} उड़ान पात्र है?",
+                  f"Kya {origin} se {dest} {airline} {r.label} eligible hai?",
+                  *(f"Is {r.label} from {alias} eligible?" for alias in aliases)):
+            v = verdict(retriever, q)
+            assert v.kind == "listed" and v.rows == [r], q
+        assert r in verdict(retriever, f"Can I use Digi Yatra from {origin} to {dest}?").rows
+
+
+def test_every_listed_flight_rejects_wrong_details(retriever):
+    table = rows(retriever)
+    listed = [r for r in table if r.flight]
+    numbers = {r.flight for r in listed}
+    for r in listed:
+        other_origin = next(o for o in AIRPORTS if AIRPORTS[o][2] and o != r.origin)
+        other_dest = next(d for d in AIRPORTS if not AIRPORTS[d][2] and d != r.destination)
+        assert verdict(retriever, f"Is {r.label} from {AIRPORTS[other_origin][0]} eligible?").kind == "mismatch"
+        assert verdict(retriever, f"Is {r.label} to {AIRPORTS[other_dest][0]} eligible?").kind == "mismatch"
+        wrong = next(str(n) for n in range(int(r.flight) + 1, 9999) if str(n) not in numbers)
+        assert verdict(retriever, f"Is {r.airline} {wrong} from {AIRPORTS[r.origin][0]} eligible?").kind == "not_listed"
+        v = verdict(retriever, f"Is Emirates flight {r.flight} from {AIRPORTS[r.origin][0]} eligible?")
+        assert v.kind == "airline"
+        # The blanket Air India rows never turn an IndiGo number into an eligible Air India flight.
+        v = verdict(retriever, f"Is Air India {r.flight} from {AIRPORTS[r.origin][0]} eligible?")
+        assert v.kind == ("listed" if r.origin in {x.origin for x in table if x.flight is None} else "not_listed")
+        assert not any(x.flight for x in v.rows)
+
+
+def test_blanket_rows_do_not_spread_to_other_airports_or_airlines(retriever):
+    table = rows(retriever)
+    blanket = {r.origin for r in table if r.flight is None}
+    assert {r.airline for r in table if r.flight is None} == {"AI"}
+    for origin in {r.origin for r in table} - blanket:
+        assert verdict(retriever, f"Are Air India international flights from {AIRPORTS[origin][0]} eligible?").kind == "not_listed"
+    assert verdict(retriever, "Is Air India Express from Delhi eligible?").kind == "airline"
+
+
+# ------------------------------------------------------------------------------------- applicability
+def test_trial_is_not_current_from_1_january_2027(retriever, monkeypatch):
+    from datetime import date
+
+    assert retriever.window_open()
+    monkeypatch.setattr(clock, "india_today", lambda: date(2026, 12, 31))
+    assert retriever.window_open()
+    monkeypatch.setattr(clock, "india_today", lambda: date(2027, 1, 1))
+    assert not retriever.window_open()
+    plan = retriever.plan("Can I use international Digi Yatra today?")
+    assert plan.facets[0].status == "expired" and not plan.used
+    plan, hits = evidence(retriever, "What were the eligible airports during the November–December 2026 trial?")
+    assert hits and hits[0].tier == 1 and hits[0].extra["historical"]
+    lasting = next(c for c in CASES["faqs"] if not retriever.primary.by_record[c["record"]]["expires_on"])
+    _, hits = evidence(retriever, lasting["paraphrase"])
+    assert hits[0].tier == 1 and not hits[0].extra["historical"]
+
+
+# --------------------------------------------------------------------- chat pipeline, all providers
+@pytest.fixture
+def three_providers(app_factory):
+    """The real pipeline with each provider's real adapter on a mocked transport. The mocks record the
+    evidence they receive; this checks compatibility, not the quality of real model answers."""
+    import httpx
+
+    from app.clients.anthropic import AnthropicChatClient
+    from app.clients.novita import NovitaChatClient
+    from tests.conftest import FakeSarvam
+
+    seen: dict[str, list[str]] = {"sarvam": [], "anthropic": [], "novita": []}
+
+    def reply(provider, body):
+        turn = body["messages"][-1]["content"]
+        seen[provider].append(turn[turn.index("<evidence>"):turn.index("</evidence>")] if "<evidence>" in turn else turn)
+        return "INSUFFICIENT_EVIDENCE"
+
+    sarvam = FakeSarvam(lambda body: FakeSarvam.ok(reply("sarvam", body)))
+    client = app_factory(sarvam, knowledge_enrichment_enabled=True, anthropic_rate_limit_requests=60,
+                         novita_rate_limit_requests=60, conversational_answers_enabled=True)
+
+    def anthropic(request):
+        return httpx.Response(200, json={"model": "claude-haiku-5-5", "stop_reason": "end_turn", "usage": {},
+                                         "content": [{"type": "text", "text": reply("anthropic", json.loads(request.content))}]})
+
+    def novita(request):
+        return httpx.Response(200, json={"model": "qwen/qwen3.8-flash", "usage": {}, "choices": [{
+            "finish_reason": "stop", "message": {"role": "assistant", "content": reply("novita", json.loads(request.content))}}]})
+
+    with client:
+        client.app.state.providers["anthropic"] = AnthropicChatClient("test", transport=httpx.MockTransport(anthropic))
+        client.app.state.providers["novita"] = NovitaChatClient("test", transport=httpx.MockTransport(novita))
+        yield client, seen
+
+
+@pytest.mark.parametrize("lane", ["paraphrase", "hi", "hinglish"])
+def test_all_providers_receive_identical_primary_evidence(three_providers, lane):
+    client, seen = three_providers
+    checked = 0
+    for case in CASES["faqs"][::4]:
+        for provider in seen:
+            seen[provider].clear()
+            r = client.post("/api/v1/chat", json={
+                "message": case[lane], "provider": provider, "locale": "hi" if lane == "hi" else "en",
+                "conversation_id": f"providers-{provider}-{lane}-{case['record'][-3:]}"})
+            assert r.status_code == 200
+        first = {p: turns[0] if turns else None for p, turns in seen.items()}
+        assert len(set(first.values())) == 1, case["record"]
+        if first["sarvam"]:
+            assert f"[S1] source: {SOURCE_ID} |" in first["sarvam"]
+            checked += 1
+    assert checked >= 6
+
+
+def test_questions_refused_before_approval_are_answered_from_the_primary_document(app_factory):
+    from tests.conftest import FakeSarvam
+
+    fake = FakeSarvam(lambda body: FakeSarvam.ok("INSUFFICIENT_EVIDENCE"))
+    with app_factory(fake, knowledge_enrichment_enabled=True) as client:
+        for i, q in enumerate(("Can I join the Digi Yatra international e-passport trial?",
+                               "Does Digi Yatra require an NFC-enabled phone?",
+                               "Does Digi Yatra work for international flights?")):
+            fake.requests.clear()
+            client.post("/api/v1/chat", json={"message": q, "conversation_id": f"primary-chat-{i}"})
+            assert FakeSarvam.evidence_files(fake.requests[0])[0] == SOURCE_ID, q
+
+
+def test_reviewed_announcement_and_counts_fill_only_the_open_parts(app_factory, monkeypatch):
+    from app.services.knowledge import Knowledge
+    from tests.conftest import FakeSarvam
+    from tests.unit.test_knowledge_enrichment import source_html
+
+    fake = FakeSarvam(lambda body: FakeSarvam.ok("INSUFFICIENT_EVIDENCE"))
+    with app_factory(fake, knowledge_enrichment_enabled=True) as client:
+        knowledge = Knowledge(client.app.state.db)
+        for sid in ("pib-2331200", "pib-2331200-domestic"):
+            knowledge.review(knowledge.verify(sid, snapshot=source_html(sid)), "published", "test reviewer")
+        client.post("/api/v1/chat", json={"conversation_id": "mixed-question-1", "message":
+                    "Can I use Digi Yatra for international travel from Delhi, and how many domestic airports currently support Digi Yatra?"})
+        assert FakeSarvam.evidence_files(fake.requests[0])[:2] == [SOURCE_ID, "supplement:pib-2331200-domestic"]
+        assert "available_airports.md" not in FakeSarvam.evidence_files(fake.requests[0])
+        fake.requests.clear()
+        client.post("/api/v1/chat", json={"conversation_id": "mixed-question-2", "message":
+                    "How do I create an ePassport credential and where can I download the app?"})
+        files = FakeSarvam.evidence_files(fake.requests[0])
+        assert files[0] == SOURCE_ID and "supplement:pib-2331200" not in files
+        turn = fake.requests[0]["messages"][-1]["content"]
+        assert "play.google.com/" in turn and "apps.apple.com/" in turn

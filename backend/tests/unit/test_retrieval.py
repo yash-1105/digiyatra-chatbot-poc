@@ -41,6 +41,7 @@ CASES = [
 ]
 
 
+@pytest.mark.pending_approval
 @pytest.mark.parametrize("question,expected", CASES, ids=[c[0][:40] for c in CASES])
 def test_relevant_source_in_top_5(retriever, question, expected):
     hits = retriever.search(question, top_k=5)

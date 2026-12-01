@@ -160,6 +160,8 @@ def create_app(
             app.state.index_meta = index.meta()
         else:
             app.state.index_meta = retriever.index.meta()
+        if production and set(app.state.index_meta["approval_statuses"]) - {"approved"}:
+            raise RuntimeError("the index contains local-test content that is not approved for production")
         app.state.retriever = retriever
         app.state.evaluation_conversations = ConversationStore(max_conversations=50, ttl_s=300, max_turns=10)
         reviewed_faqs = None
@@ -200,7 +202,7 @@ def create_app(
             app.state.published_knowledge = PublishedKnowledge(settings, app.state.db, swap, app.state.index_meta)
     except (IndexNotBuilt, RuntimeError) as exc:
         log.error("Knowledge index unavailable: %s", exc)
-        app.state.chat_service = None
+        app.state.chat_service = app.state.retriever = app.state.index_meta = None
 
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_request_bytes)
     app.add_middleware(

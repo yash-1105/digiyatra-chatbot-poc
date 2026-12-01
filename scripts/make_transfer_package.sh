@@ -15,7 +15,7 @@ tar -czf "$OUT" \
   --exclude='*.log' --exclude='*.tsbuildinfo' --exclude='.pytest_cache' --exclude='.ruff_cache' \
   CLAUDE.md README.md .gitignore .dockerignore railway.toml \
   docs design scripts \
-  knowledge/approval_manifest.json knowledge/deploy knowledge/raw \
+  knowledge/approval_manifest.json knowledge/deploy knowledge/raw knowledge/evaluation \
   backend/app backend/ingestion backend/migrations backend/tests backend/scripts \
   backend/alembic.ini backend/pyproject.toml backend/requirements.txt backend/requirements.lock \
   backend/Dockerfile backend/.env.example \

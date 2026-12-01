@@ -1,6 +1,8 @@
 """Command-line tools.
 
     python -m app.cli ingest                 parse knowledge/raw -> knowledge/curated (+report)
+    python -m app.cli approve-source FILE --sha256 HASH --approver NAME   record approval of a primary document
+    python -m app.cli export-production-corpus --out DIR   approved-only corpus (packaging)
     python -m app.cli index                  build LanceDB index from the deployment corpus (knowledge/deploy)
     python -m app.cli ensure-index           build the index only if missing or built from a different corpus
                                              (container start-up: deterministic rebuild, no raw files needed)
@@ -43,7 +45,7 @@ def _load_chunks(settings) -> tuple[list[dict], dict]:
     from ingestion.corpus import load_corpus
 
     try:
-        return load_corpus(settings.knowledge_corpus_dir)
+        return load_corpus(settings.knowledge_corpus_dir, production=settings.environment == "production")
     except (FileNotFoundError, ValueError) as exc:
         sys.exit(str(exc))
 
@@ -53,13 +55,15 @@ def cmd_ingest(settings) -> None:
 
     r = run_pipeline(settings.knowledge_raw_dir, settings.knowledge_curated_dir, settings.approval_manifest)
     info = export_corpus(r, settings.approval_manifest, settings.knowledge_corpus_dir)
-    print(f"Deployment corpus: {info['chunk_count']} chunks / {info['document_count']} approved documents "
-          f"-> {settings.knowledge_corpus_dir} (sha256 {info['corpus_sha256'][:12]}…)")
+    print(f"Deployment corpus: {info['chunk_count']} chunks / {info['document_count']} documents, by tier "
+          f"{info['chunks_by_tier']} -> {settings.knowledge_corpus_dir} (sha256 {info['corpus_sha256'][:12]}…)")
+    if pending := info["approval"]["local_test_documents"]:
+        print(f"LOCAL TESTING ONLY (approval pending, withheld from production): {', '.join(pending)}")
     by_status: dict[str, int] = {}
     for f in r.files:
         by_status[f.status] = by_status.get(f.status, 0) + 1
     print(f"Files: {len(r.files)}  by status: {by_status}")
-    print(f"Records: {len(r.records)}  approved chunks: {len(r.chunks)}  review items: {len(r.review_queue)}")
+    print(f"Records: {len(r.records)}  chunks: {len(r.chunks)}  review items: {len(r.review_queue)}")
     print(f"Report: {settings.knowledge_curated_dir / 'ingestion_report.md'}")
 
 
@@ -309,6 +313,12 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ingest")
+    ap = sub.add_parser("approve-source", help="Record a named person's approval of a primary document")
+    ap.add_argument("file")
+    ap.add_argument("--sha256", required=True, help="Full SHA-256 of the exact file that was reviewed")
+    ap.add_argument("--approver", required=True, help="Real name/role of the person approving production use")
+    pc = sub.add_parser("export-production-corpus", help="Write the approved-only corpus (used for packaging)")
+    pc.add_argument("--out", required=True)
     sub.add_parser("index")
     sub.add_parser("ensure-index")
     sub.add_parser("reindex")
@@ -395,6 +405,25 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.cmd == "ingest":
         cmd_ingest(settings)
+    elif args.cmd == "approve-source":
+        from app.rag.clock import india_today
+        from ingestion.manifest import approve_source
+
+        try:
+            approve_source(settings.approval_manifest, settings.knowledge_raw_dir, args.file, args.sha256,
+                           args.approver, india_today())
+        except (OSError, KeyError, ValueError) as exc:
+            sys.exit(f"Not approved: {exc}")
+        print(f"{args.file}: approval by {args.approver} recorded. Run `python -m app.cli reindex` next. "
+              "Nothing was deployed.")
+    elif args.cmd == "export-production-corpus":
+        from pathlib import Path
+
+        from ingestion.corpus import production_corpus
+
+        info = production_corpus(settings.knowledge_corpus_dir, Path(args.out))
+        print(f"Production corpus: {info['chunk_count']} chunks / {info['document_count']} documents "
+              f"(sha256 {info['corpus_sha256'][:12]}…); withheld pending approval: {info['withheld'] or 'none'}")
     elif args.cmd == "index":
         cmd_index(settings)
     elif args.cmd == "ensure-index":

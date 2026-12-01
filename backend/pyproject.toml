@@ -17,5 +17,8 @@ ignore = ["S101", "B008", "S311", "E501", "B905"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["live: calls the real Sarvam API (requires SARVAM_API_KEY); excluded by default"]
+markers = [
+    "live: calls the real Sarvam API (requires SARVAM_API_KEY); excluded by default",
+    "pending_approval: runs on the approved-only corpus (production while the primary document awaits approval)",
+]
 addopts = "-m 'not live' -q"

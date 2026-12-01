@@ -28,11 +28,11 @@ def test_every_raw_file_is_inventoried_and_classified(pipeline):
     result, _ = pipeline
     on_disk = sorted(p.name for p in RAW.iterdir() if p.is_file())
     assert sorted(f.file for f in result.files) == on_disk
-    assert len(on_disk) == 37  # NOTE: the brief said 38; the directory actually holds 37 files.
+    assert len(on_disk) == 38  # the 37 original files + the primary document
     manifest = json.loads(MANIFEST.read_text())["files"]
     for f in result.files:
         assert f.in_manifest, f"{f.file} missing from approval manifest"
-        assert f.status in EXCLUDED | {"approved"}
+        assert f.status in EXCLUDED | {"approved", "local_test"}
         assert f.status == manifest[f.file]["status"]
 
 
@@ -41,7 +41,9 @@ def test_status_counts(pipeline):
     counts: dict[str, int] = {}
     for f in result.files:
         counts[f.status] = counts.get(f.status, 0) + 1
-    assert counts == {"approved": 26, "draft": 1, "historical": 3, "irrelevant": 4, "non_knowledge": 1, "review_required": 2}
+    # The primary document is "local_test" until its approval is recorded, then "approved".
+    assert counts.pop("approved") + counts.pop("local_test", 0) == 27
+    assert counts == {"draft": 1, "historical": 3, "irrelevant": 4, "non_knowledge": 1, "review_required": 2}
 
 
 def test_raw_files_are_not_modified(tmp_path):
@@ -144,10 +146,11 @@ def test_manifest_drops_and_name_redaction(pipeline):
 
 def test_only_approved_content_is_chunked(pipeline):
     result, _ = pipeline
-    approved = {f.file for f in result.files if f.status == "approved"}
-    assert result.chunks and all(c.approval_status == "approved" for c in result.chunks)
-    assert {c.source_file for c in result.chunks} == approved
-    text = " ".join(c.text for c in result.chunks)
+    usable = {f.file for f in result.files if f.status in ("approved", "local_test")}
+    assert {c.source_file for c in result.chunks} == usable
+    legacy = [c for c in result.chunks if not c.tier_meta]
+    assert len(legacy) == 119 and all(c.approval_status == "approved" for c in legacy)
+    text = " ".join(c.text for c in legacy)
     for banned in ("DY-IPT", "ePassport", "AI Impact Summit", "Schengen", "15.52 million", "CISO"):
         assert banned not in text
 
@@ -179,4 +182,4 @@ def test_contradictions_and_time_sensitivity_are_flagged(pipeline):
     assert airports and all(c.time_sensitive and c.verification_status == "unverified" for c in airports)
     review = json.loads((out / "review_queue.json").read_text())
     assert any(i.get("file") == "support_06_feature_requests.md" for i in review)
-    assert (out / "ingestion_report.md").read_text().count("| `") == 37
+    assert (out / "ingestion_report.md").read_text().count("| `") == 38

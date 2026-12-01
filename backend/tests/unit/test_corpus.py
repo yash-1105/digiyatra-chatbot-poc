@@ -12,11 +12,16 @@ from tests.conftest import DEPLOY, HAS_RAW
 
 def test_deploy_corpus_is_valid_and_approved_only():
     chunks, meta = load_corpus(DEPLOY)
-    assert len(chunks) == meta["chunk_count"] == 119 and meta["document_count"] == 26
-    assert all(c["approval_status"] == "approved" for c in chunks)
+    assert len(chunks) == meta["chunk_count"] == 176 and meta["document_count"] == 27
+    legacy = [c for c in chunks if "source_tier" not in c]
+    assert len(legacy) == 119 and len({c["source_file"] for c in legacy}) == 26
+    assert all(c["approval_status"] == "approved" for c in legacy)
+    # A pending primary document is the only other content, and the metadata names it explicitly.
+    pending = {c["source_file"] for c in chunks if c["approval_status"] != "approved"}
+    assert pending == set(meta["approval"]["local_test_documents"]) and len(pending) <= 1
     assert meta["approval"]["content_owner_signoff"] == "PENDING"
     assert "FAQ_DY-IPT_Draft_26102026 1.docx" in meta["excluded_documents"]
-    text = (DEPLOY / "chunks.jsonl").read_text()
+    text = json.dumps(legacy)  # the draft and other excluded files never enter the original corpus
     for banned in ("DY-IPT", "ePassport", "AI Impact Summit", "Schengen", "Khadakbhavi", "15.52 million"):
         assert banned not in text
 

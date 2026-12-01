@@ -50,6 +50,9 @@ def chunk_record(record: Record) -> list[Chunk]:
         texts = [f"Q: {record.question}\nA: {b}" for b in bodies]
     else:
         texts = _split_paragraphs(record.text, MAX_CHARS)
+    if record.tier_meta:
+        # Primary documents: a question and its complete answer (or a whole guide/table) is one unit.
+        texts = [f"Q: {record.question}\nA: {record.text}" if record.question else record.text]
 
     chunks = []
     for i, text in enumerate(texts):
@@ -76,6 +79,7 @@ def chunk_record(record: Record) -> list[Chunk]:
                 urls=list(record.urls),
                 content_hash=content_hash,
                 order=record.order * 100 + i,
+                tier_meta=dict(record.tier_meta),
             )
         )
     return chunks

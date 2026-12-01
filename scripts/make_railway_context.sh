@@ -29,7 +29,8 @@ meta = json.loads((d / "corpus.json").read_text())
 assert hashlib.sha256((d / "chunks.jsonl").read_bytes()).hexdigest() == meta["corpus_sha256"], "corpus hash mismatch"
 rows = [json.loads(l) for l in (d / "chunks.jsonl").open()]
 assert len(rows) == meta["chunk_count"], "chunk count mismatch"
-assert all(r.get("approval_status") == "approved" for r in rows), "non-approved chunk in corpus"
+statuses = {r.get("approval_status") for r in rows}
+assert statuses <= {"approved", "local_test"}, "non-approved chunk in corpus"
 EOF
 
 rm -rf "$OUT"
@@ -39,7 +40,14 @@ cp .dockerignore "$OUT/"
 cp backend/Dockerfile backend/requirements.lock backend/alembic.ini "$OUT/backend/"
 cp backend/scripts/start.sh backend/scripts/sync.sh "$OUT/backend/scripts/"
 for d in migrations ingestion app; do cp -R "backend/$d" "$OUT/backend/$d"; done
-cp -R knowledge/deploy "$OUT/knowledge/deploy"
+# Approved-only copy: a primary document still awaiting approval is withheld and named below.
+ROOT=$(pwd)
+(cd backend && "$ROOT/$PY" -m app.cli export-production-corpus --out "$ROOT/$OUT/knowledge/deploy")
+"$PY" -I - "$OUT" <<'EOF'
+import json, pathlib, sys
+rows = [json.loads(l) for l in (pathlib.Path(sys.argv[1]) / "knowledge/deploy/chunks.jsonl").open()]
+assert rows and all(r["approval_status"] == "approved" for r in rows), "unapproved chunk in package"
+EOF
 find "$OUT" \( -name __pycache__ -o -name '*.pyc' -o -name '.env*' -o -name '*.db' -o -name '*.log' \) -prune -exec rm -rf {} +
 
 # Audit: nothing outside the allow-list may be present.
@@ -57,6 +65,8 @@ dirty = subprocess.run(["git", "status", "--porcelain", "--", "backend", "railwa
 inv.write_text(json.dumps({
     "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
     "git_commit": commit, "backend_worktree_clean": not dirty,
+    "chunks_by_tier": meta["chunks_by_tier"],
+    "withheld_pending_approval": json.loads(pathlib.Path("knowledge/deploy/corpus.json").read_text())["approval"].get("local_test_documents", []),
     "corpus_sha256": meta["corpus_sha256"], "chunk_count": meta["chunk_count"], "document_count": meta["document_count"],
     "file_count": len(files), "files": files}, indent=1) + "\n")
 print(f"{out}: {len(files)} files, corpus {meta['corpus_sha256'][:12]}… ({meta['chunk_count']} chunks), commit {commit[:7]}, clean={not dirty}")

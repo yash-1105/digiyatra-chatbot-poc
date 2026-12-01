@@ -302,7 +302,7 @@ def test_request_time_check_needs_no_database_job_or_rebuild(env, clock):
     assert retriever.lookup(hit.chunk_id) is None
     assert not [h for h in retriever.search("register Digi Yatra video") if h.extra.get("source_kind") == "video"]
     assert retriever.search("Is Digi Yatra mandatory?")  # the approved corpus keeps working
-    assert base == 119
+    assert base == 176  # 119 original chunks + 57 primary chunks
 
 
 def test_api_removes_lapsed_data_and_index_files_without_chat_job_or_youtube(env, clock, monkeypatch):

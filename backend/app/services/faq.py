@@ -30,7 +30,7 @@ PUBLIC_QUESTIONS = {
     "क्या मैं एंड्रॉयड पर डिजी यात्रा इस्तेमाल कर सकता हूँ",
     "digi yatra app kahan download karun",
 }
-ANSWER_RULES_REVISION = "2"
+ANSWER_RULES_REVISION = "3"  # 3: three-tier source priority
 
 
 def faq_key(question):
@@ -115,7 +115,8 @@ class ReviewedFAQs:
                 raise ValueError("FAQ source changed")
             row = self.r.lookup(ref.chunk_id)
             if (row["approval_status"] != "approved" or row["time_sensitive"] or row["conflict_ids"]
-                or row["verification_status"] not in {"verified", "not_applicable"}):
+                or row["verification_status"] not in {"verified", "not_applicable"}
+                or row.get("effective_from") or row.get("expires_on") or self.r._blocked(row, None)):
                 raise ValueError("FAQ source requires caveats")
             hits.append(RetrievedChunk(
                 chunk_id=ref.chunk_id, source_file=ref.source_file, doc_title=row["doc_title"],

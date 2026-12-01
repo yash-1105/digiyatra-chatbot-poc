@@ -25,11 +25,19 @@ def format_evidence(chunks: list[RetrievedChunk], conflict_guidance: dict[str, s
     parts = ["<evidence>"]
     for i, c in enumerate(chunks, 1):
         flags = []
-        if c.time_sensitive:
+        label = c.source_file
+        if c.tier == 1:
+            label = c.extra.get("source_id") or label
+            flags.append(f"DOCUMENT DATE {c.as_of}")
+            if c.extra.get("expires_on"):
+                window = f"{c.extra['effective_from']} to {c.extra['expires_on']}"
+                flags.append(f"ENDED, HISTORICAL ({window}); use the past tense" if c.extra.get("historical")
+                             else f"APPLIES ONLY {window}")
+        elif c.time_sensitive:
             flags.append(f"TIME-SENSITIVE (as of: {c.as_of or 'undated'}; {c.verification_status})")
         if c.conflict_ids:
             flags.append("CONFLICT GROUP " + ",".join(c.conflict_ids))
-        header = f"[S{i}] source: {c.source_file} | section: {c.section}" + (f" | {' | '.join(flags)}" if flags else "")
+        header = f"[S{i}] source: {label} | section: {c.section}" + (f" | {' | '.join(flags)}" if flags else "")
         parts.append(f"{header}\n<<<\n{c.text}\n>>>")
     used = sorted({cid for c in chunks for cid in c.conflict_ids})
     for cid in used:
@@ -64,13 +72,21 @@ def procedure_requested(question: str) -> bool:
     )
 
 
-def build_user_turn(question: str, evidence: str, *, compact: bool = False, trial: bool = False) -> str:
+def build_user_turn(question: str, evidence: str, *, compact: bool = False, trial: bool = False,
+                    primary: bool = False) -> str:
     if query_intent(question) == "app_download":
         # Resolve the platform, without promising compatibility with every model.
         question = re.sub(r"(?i)\b(samsung|oneplus|pixel)\b", "Android phone", question)
     intent = query_intent(question)
     specific = ""
-    if trial:
+    if primary:
+        specific = (
+            " Evidence is ordered by authority: where two items disagree, follow the earlier one. "
+            "Answer every part of the question. Keep each item's scope: never apply an international-trial rule to "
+            "domestic travel, or a domestic rule to the trial. Keep every condition, exception, negation, date and "
+            "number. Do not extend eligibility beyond what is stated, and do not say what is available today."
+        )
+    elif trial:
         specific = (
             " Answer from the cited public announcement. For a general availability question, lead with Yes, "
             "for selected flights in a limited trial. State the end month/year, Indian e-passport eligibility, "
@@ -132,7 +148,7 @@ def build_user_turn(question: str, evidence: str, *, compact: bool = False, tria
         if procedural
         else " Start with the direct answer to this question."
     )
-    if specific and intent in {"download_cost", "connectivity", "face_verification", "digilocker_comparison",
+    if specific and not primary and intent in {"download_cost", "connectivity", "face_verification", "digilocker_comparison",
                                "international_scope", "epassport_scope"}:
         specific += " Put each citation on the same line as the fact it supports. Omit introductory headings."
     if compact:

@@ -9,15 +9,12 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from app.db.session import utcnow
+from app.rag import clock, tiers
 from app.rag.embeddings import Embedder, features, tokenize
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
-from app.rag.store import KnowledgeIndex
-
-INDIA = ZoneInfo("Asia/Kolkata")
+from app.rag.store import LEGACY, OFFICIAL, PRIMARY, KnowledgeIndex, tier_of
 
 # Query expansion for common passenger phrasings (applied to keyword ranking only).
 SYNONYMS: dict[str, str] = {
@@ -87,6 +84,9 @@ SYNONYMS: dict[str, str] = {
     "changed": "change lose mobile phone",
     "consent": "consent permission",
 }
+# Original-corpus categories whose rules were written for domestic journeys with Aadhaar.
+DOMESTIC_RULES = {"registration", "eligibility", "airports", "airport_journey"}
+TRIAL_TEXT = re.compile(r"\bdy-?ipt\b|\binternational\b.{0,60}\btrials?\b|\be-?passport\b.{0,60}\btrials?\b", re.I | re.S)
 DATED_KINDS = {"social_post", "government"}
 # Metadata-aware adjustments (cheap, deterministic): policies outrank promotional posts for
 # sensitive topics; dated official items help "latest" questions; channel cards answer "follow".
@@ -115,6 +115,34 @@ class RetrievedChunk:
     urls: list[str]
     category: str
     extra: dict = field(default_factory=dict)
+    tier: int = LEGACY
+
+
+@dataclass
+class Plan:
+    """Result of the primary stage: what each part of the question still needs."""
+    facets: list[tiers.Facet]
+    hits: dict[int, list[RetrievedChunk]]  # facet position -> evidence found so far
+    # Set by stage 1: the primary document (or newer official evidence replacing it) is part of the answer.
+    used: bool = False
+
+    @property
+    def expired(self) -> list[tiers.Facet]:
+        return [f for f in self.facets if f.status == "expired"]
+
+    @property
+    def open(self) -> list[int]:
+        return [i for i, f in enumerate(self.facets) if f.status in ("open", "partial")]
+
+    def evidence(self) -> list[RetrievedChunk]:
+        """Every facet's best passage first, then the supporting ones; no duplicates."""
+        out, seen = [], set()
+        for depth in range(max((len(h) for h in self.hits.values()), default=0)):
+            for hits in self.hits.values():
+                if depth < len(hits) and hits[depth].chunk_id not in seen:
+                    seen.add(hits[depth].chunk_id)
+                    out.append(hits[depth])
+        return out
 
 
 class BM25:
@@ -207,21 +235,40 @@ class Retriever:
         self.reload()
 
     def reload(self) -> None:
-        self._chunks = sorted(self.index.all_chunks(approved_only=True), key=lambda c: (c["order"], c["chunk_id"]))
+        everything = sorted(self.index.all_chunks(approved_only=True), key=lambda c: (c["order"], c["chunk_id"]))
+        # Tier 1 has its own matcher, so its wording never shifts the ranking of the other tiers.
+        self._chunks = [c for c in everything if tier_of(c) != PRIMARY]
+        primary = [c for c in everything if tier_of(c) == PRIMARY]
         self._positions = {c["chunk_id"]: i for i, c in enumerate(self._chunks)}
-        self._by_id = {c["chunk_id"]: c for c in self._chunks}
+        self._by_id = {c["chunk_id"]: c for c in everything}
         self._faq_groups: dict[tuple, list[dict]] = {}
         for c in self._chunks:
             if c.get("question"):
                 self._faq_groups.setdefault((c["source_file"], c["section"], c["question"]), []).append(c)
-        self.corpus_revision = hashlib.sha256(json.dumps(self._chunks, sort_keys=True, default=str).encode()).hexdigest()
+        self.corpus_revision = hashlib.sha256(json.dumps([tiers.POLICY_VERSION, everything], sort_keys=True, default=str).encode()).hexdigest()
         # URLs and file paths otherwise drown out the short FAQ / store-listing text.
         self._tokens = [tokenize(normalize_query(re.sub(r"https?://\S+", " ", c["embed_text"]))) for c in self._chunks]
         self._bm25 = BM25(self._tokens)
+        self._count = len(everything)
+        self._has_official = any(tier_of(c) == OFFICIAL and c.get("record_type") not in ("video", "account_profile")
+                                 for c in self._chunks)
+        self.primary = tiers.PrimaryKnowledge(primary, self._tokens) if primary else None
+        # Claim types in the original corpus that newer, reviewed knowledge has replaced. This stays true
+        # after that knowledge expires: an ended trial never turns old "domestic only" text back into fact.
+        self._superseded = set(self.primary.superseded_claims) if self.primary else set()
+        self._counts = []  # verified airport counts; they replace the old list only while applicable
+        for c in self._chunks:
+            if tier_of(c) == OFFICIAL and c.get("record_type") != "video":
+                if c["category"] == "international_trial":
+                    self._superseded.add("international_scope")
+                if c["category"] == "airport_coverage" and re.search(r"\b\d{1,3} (?:\w+ ){0,2}airports\b", c["text"]):
+                    self._counts.append(c)
+        self._legacy_claims = {c["chunk_id"]: claims for c in self._chunks
+                               if tier_of(c) == LEGACY and (claims := tiers.legacy_claims(c))}
 
     @property
     def chunk_count(self) -> int:
-        return len(self._chunks)
+        return self._count
 
     def lookup(self, chunk_id: str) -> dict | None:
         """Citation lookup: only approved, indexed chunks resolve."""
@@ -230,7 +277,10 @@ class Retriever:
 
     @staticmethod
     def _hit(c: dict, score: float, vs=0.0, kw=0.0, coverage=0.0) -> RetrievedChunk:
-        provenance = {k: c.get(k) for k in ("source_kind", "platform", "start_s") if c.get(k)}
+        provenance = {k: c.get(k) for k in ("source_kind", "platform", "start_s", "publication_date") if c.get(k)}
+        if tier_of(c) == PRIMARY:
+            provenance |= {k: c.get(k) for k in ("source_id", "document_type", "effective_from", "expires_on",
+                                                 "record_id", "scope")}
         return RetrievedChunk(
             chunk_id=c["chunk_id"],
             source_file=c["source_file"],
@@ -249,7 +299,139 @@ class Retriever:
             urls=list(c.get("urls") or []),
             category=c.get("category") or "",
             extra=provenance,
+            tier=tier_of(c),
         )
+
+    # ------------------------------------------------------------------ staged, three-tier retrieval
+    @staticmethod
+    def _active(c: dict) -> bool:
+        today = clock.india_today().isoformat()
+        return not ((c.get("expires_on") and today > c["expires_on"])
+                    or (c.get("effective_from") and today < c["effective_from"]))
+
+    @staticmethod
+    def _applies(facet: tiers.Facet, m: tiers.Match) -> bool:
+        """Scope check: a trial rule never answers a question about another kind of journey."""
+        if facet.scope == "trial":
+            return True
+        strict = m.coverage >= tiers.COVERED and m.score >= tiers.GENERAL_SCORE
+        if m.chunk["scope"] == "all_journeys":
+            return strict
+        if facet.scope == "domestic":
+            return False
+        if m.chunk["scope"] == "shared":
+            return strict
+        # The question repeats a heading that does not itself name the trial.
+        heading = m.chunk.get("question") or ""
+        return m.exact >= tiers.EXACT and tiers.scope_of(heading, tiers.RouteQuery()) == "neutral"
+
+    def newer_official(self, facet: tiers.Facet) -> list[dict]:
+        """Verified, applicable official trial records dated after the primary document that answer this facet."""
+        p = self.primary
+        if p is None or facet.scope != "trial" or facet.historical:
+            return []
+        found = [(p.covers(facet, c["text"]), c.get("publication_date") or "", c["chunk_id"], c) for c in self._chunks
+                 if tier_of(c) == OFFICIAL and c.get("record_type") not in ("video", "account_profile")
+                 and (c.get("publication_date") or "") > p.published and not _lapsed(c) and self._active(c)
+                 and (c["category"] == "international_trial" or TRIAL_TEXT.search(c["text"]))]
+        # The newest statement wins over an older, slightly better worded one.
+        return [c for cov, _, _, c in sorted(found, key=lambda x: x[1:3], reverse=True) if cov >= tiers.COVERED][:2]
+
+    def plan(self, question: str, previous: list[str] | None = None, *, follow_up: bool = False) -> Plan:
+        """Stage 1: match every part of the question against the primary document and judge coverage."""
+        plan = Plan(tiers.analyse(question, previous, follow_up), {})
+        for i, facet in enumerate(plan.facets):
+            plan.hits[i] = self._primary_stage(facet) if self.primary else []
+        plan.used = any(plan.hits.values())
+        return plan
+
+    def _primary_stage(self, facet: tiers.Facet) -> list[RetrievedChunk]:
+        p = self.primary
+        assert p is not None
+        route = (p.routes is not None and facet.scope == "trial" and facet.route.eligibility
+                 and (facet.route.specific or facet.route.generic))
+        matches = [m for m in p.rank(facet) if m.coverage >= tiers.RELATED and self._applies(facet, m)]
+        if route and p.route_parent:
+            table = tiers.Match(p.route_parent, 1.0, 1.0, 1.0)
+            rest = [m for m in matches if m.chunk is not p.route_parent]
+            matches = [table, *(rest if not facet.route.pure else [])]
+        newer = self.newer_official(facet)
+        usable = [m for m in matches if self._active(m.chunk)]
+        if matches and not self._active(matches[0].chunk) and facet.historical:
+            usable = matches
+        elif matches and not self._active(matches[0].chunk):
+            # The best answer was bound to a window that is closed: only a lasting record that answers
+            # the question by itself may replace it.
+            usable = [m for m in usable if m.coverage >= tiers.COVERED and m.score >= 0.85 * matches[0].score]
+        if newer:
+            facet.status = "superseded"
+            kept = [m for m in usable[:2] if not any(tiers.contradicts(n["text"], m.chunk["text"]) for n in newer)]
+            return [*(self._hit(c, 1.0) for c in newer), *(self._primary_hit(m, facet) for m in kept[:1])]
+        if not matches:
+            return []
+        if not usable:
+            facet.status = "expired"
+            return []
+        lead = usable[0]
+        picked = [lead]
+        for m in usable[1:]:  # only near-equal answers are strictly necessary support
+            if len(picked) < 2 and m.coverage >= tiers.COVERED and m.score >= 0.85 * lead.score:
+                picked.append(m)
+        # A word found only inside an answer is related evidence; the subject itself must match to be complete.
+        covered = lead.coverage >= tiers.COVERED and lead.score >= tiers.COVERED_SCORE and lead.heading > 0
+        if query_intent(facet.text) == "app_download" and not intent_match("app_download", lead.chunk):
+            covered = False  # a download question needs the store links themselves
+        elif facet.scope != "trial" and lead.chunk["scope"] != "all_journeys":
+            covered = False  # the trial rule leads, but the question did not name the trial
+        facet.status = "covered" if covered else "partial"
+        facet.tiers = [PRIMARY]
+        return [self._primary_hit(m, facet) for m in picked]
+
+    def window_open(self) -> bool:
+        """Is the primary document's trial window open today (Indian date)?"""
+        return bool(self.primary) and self._active({"effective_from": self.primary.starts, "expires_on": self.primary.ends})
+
+    def record_hit(self, c: dict) -> RetrievedChunk:
+        """Citation for a specific primary record."""
+        hit = self._hit(c, 1.0)
+        hit.extra["historical"] = not self._active(c)
+        return hit
+
+    def _primary_hit(self, m: tiers.Match, facet: tiers.Facet) -> RetrievedChunk:
+        hit = self._hit(m.chunk, m.score, coverage=m.coverage)
+        hit.extra["historical"] = not self._active(m.chunk)
+        return hit
+
+    def complete(self, plan: Plan, supplements: dict[int, RetrievedChunk], top_k: int) -> list[RetrievedChunk]:
+        """Stages 2 and 3, only for the parts the primary document left open."""
+        for i in plan.open:
+            facet = plan.facets[i]
+            partial = facet.status == "partial"
+            extra = supplements.get(i)
+            if extra is not None:
+                plan.hits[i].append(extra)
+                facet.status = "covered"
+                continue
+            query = f"{facet.context} {facet.text}".strip()
+            found = self.lower(query, 1 if partial else 2, facet=facet)
+            plan.hits[i].extend(found)
+            if found:
+                facet.status = "covered"
+        for i, facet in enumerate(plan.facets):
+            facet.tiers = sorted({h.tier for h in plan.hits[i]})
+        return plan.evidence()[:top_k]
+
+    def lower(self, query: str, top_k: int = 5, *, facet: tiers.Facet | None = None) -> list[RetrievedChunk]:
+        """Stage 2 (verified official), then stage 3 (original corpus) only if stage 2 is not enough."""
+        official = (self.search(query, top_k, tiers_allowed=frozenset({OFFICIAL}), facet=facet)
+                    if self._has_official else [])
+        official = [h for h in official if h.extra.get("source_kind") != "account_profile" or FOLLOW_Q.search(normalize_query(query))]
+        if official and official[0].score >= tiers.OFFICIAL_SCORE and tiers.coverage_of(
+                query, [official[0].text], self._bm25.idf) >= tiers.OFFICIAL_COVERED:
+            best_legacy = self.search(query, 1, tiers_allowed=frozenset({LEGACY}), facet=facet)
+            if not best_legacy or official[0].score >= 0.8 * best_legacy[0].score:
+                return official
+        return self.search(query, top_k, facet=facet)
 
     def related_videos(self, query: str, k: int = 1) -> list[RetrievedChunk]:
         """Metadata-only official videos for recommendation (never used as answer evidence).
@@ -261,7 +443,7 @@ class Retriever:
         if not q:
             return []
         specific = q - {"registration"}
-        today = datetime.now(INDIA).date().isoformat()
+        today = clock.india_today().isoformat()
         scored = []
         for c in self._chunks:
             if c.get("record_type") != "video" or _lapsed(c) or (c.get("expires_on") and today > c["expires_on"]):
@@ -283,7 +465,22 @@ class Retriever:
                 return self._hit(row, 1.0)
         return None
 
-    def search(self, query: str, top_k: int = 5) -> list[RetrievedChunk]:
+    def _blocked(self, c: dict, facet: tiers.Facet | None) -> bool:
+        """Original-corpus passages that newer knowledge replaced, or whose rules are domestic-only."""
+        if tier_of(c) != LEGACY:
+            return False
+        claims = self._legacy_claims.get(c["chunk_id"], set())
+        if claims & self._superseded:
+            return True
+        if "airport_count" in claims and any(self._active(x) and not _lapsed(x) for x in self._counts):
+            return True
+        return bool(self.primary and facet and facet.scope == "trial" and not facet.inherited
+                    and c.get("category") in DOMESTIC_RULES)
+
+    def search(self, query: str, top_k: int = 5, *, tiers_allowed: frozenset[int] = frozenset({OFFICIAL, LEGACY}),
+               facet: tiers.Facet | None = None, archive: bool = False) -> list[RetrievedChunk]:
+        """Ranked search over tiers 2 and 3 (tier 1 is only reachable through ``plan``). ``archive`` also
+        returns replaced passages, for answers that label them as historical."""
         if not query.strip() or not self._chunks:
             return []
         expanded = expand_query(query)
@@ -298,7 +495,8 @@ class Retriever:
         bm_max = self._bm25.max_score(tokenize(normalize_query(query))) * 0.6
 
         # 2) vector candidates (approval filter applied inside LanceDB)
-        vec_rows = self.index.vector_search(self.embedder.embed_query(expanded), self.candidates, approved_only=True)
+        vec_rows = self.index.vector_search(self.embedder.embed_query(expanded), self.candidates, approved_only=True,
+                                             tiers=tiers_allowed)
         vec_score = {r["chunk_id"]: r["vector_score"] for r in vec_rows}
 
         candidate_ids = set(vec_score)
@@ -309,7 +507,7 @@ class Retriever:
         candidate_ids.update(c["chunk_id"] for c in self._chunks if intent_match(intent, c))
 
         scored: list[RetrievedChunk] = []
-        today = datetime.now(INDIA).date().isoformat()
+        today = clock.india_today().isoformat()
         for cid in candidate_ids:
             i = self._positions.get(cid)
             if i is None:
@@ -317,7 +515,7 @@ class Retriever:
             c = self._chunks[i]
             if c.get("record_type") == "video":
                 continue  # metadata-only: recommended separately, never answer evidence
-            if _lapsed(c):
+            if tier_of(c) not in tiers_allowed or _lapsed(c) or (not archive and self._blocked(c, facet)):
                 continue
             # Applicability is checked locally on every request: an expired trial or a not-yet-
             # effective notice is never served, even before the next synchronisation runs.
@@ -400,10 +598,10 @@ class Retriever:
                 break
         return selected
 
-    def retry_search(self, query: str, top_k: int = 5) -> list[RetrievedChunk]:
+    def retry_search(self, query: str, top_k: int = 5, *, facet: tiers.Facet | None = None) -> list[RetrievedChunk]:
         """Second lexical/FAQ phrasing pass, with identical approval and score filters."""
         intent = query_intent(query)
         alternate = query if intent in SCOPED_INTENTS else INTENT_TERMS.get(intent, expand_query(query))
-        hits = self.search(alternate, max(top_k, 10))
+        hits = self.search(alternate, max(top_k, 10), facet=facet)
         hits.sort(key=lambda h: (bool(h.question), intent_match(intent, {"text": h.text}), h.score), reverse=True)
         return hits[:top_k]

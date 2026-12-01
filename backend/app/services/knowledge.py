@@ -8,10 +8,9 @@ import re
 import socket
 import time
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import select, update
@@ -20,12 +19,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.db.models import KnowledgeGap, KnowledgeRevision
 from app.db.session import Database, utcnow
+from app.rag import clock
 from app.rag.query import INTENT_TERMS, normalize_query
 from app.rag.retriever import RetrievedChunk
 from app.security.guardrails import assess_input
 from app.services.faq import stable_json
 
-INDIA = ZoneInfo("Asia/Kolkata")
 MAX_SOURCE_BYTES = 512_000
 TRIAL_TOPIC = "international_trial"
 AIRPORT_TOPIC = "domestic_airport_coverage"
@@ -216,6 +215,7 @@ def as_chunk(row: KnowledgeRevision) -> RetrievedChunk:
         conflict_ids=[], urls=[data["url"]], category=row.topic,
         extra={"supplemental": True, "ends": data["ends"], "travel_checks": data.get("travel_checks"),
                "eligibility": data.get("eligibility"), "airport_count": data.get("airport_count")},
+        tier=2,
     )
 
 
@@ -285,7 +285,7 @@ class Knowledge:
             and row.digest == hashlib.sha256(stable_json(data)).hexdigest())
 
     def lookup(self, topic: str, today: date | None = None) -> tuple[RetrievedChunk | None, str | None]:
-        today = today or datetime.now(INDIA).date()
+        today = today or clock.india_today()
         with self.db.session() as s:
             row = s.scalar(select(KnowledgeRevision).where(KnowledgeRevision.topic == topic,
                         KnowledgeRevision.status == "published").order_by(KnowledgeRevision.id.desc()).limit(1))

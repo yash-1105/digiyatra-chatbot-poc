@@ -12,9 +12,10 @@ from app.rag.store import KnowledgeIndex
 
 def test_build_counts(index, chunks):
     meta = index.meta()
-    assert meta["chunk_count"] == len(chunks) == 119
-    assert meta["document_count"] == 26
-    assert meta["approval_statuses"] == ["approved"]
+    assert meta["chunk_count"] == len(chunks) == 176 and meta["chunks_by_tier"] == {"1": 57, "3": 119}
+    assert meta["document_count"] == 27
+    assert meta["approval_statuses"] == sorted({c["approval_status"] for c in chunks})
+    assert set(meta["approval_statuses"]) <= {"approved", "local_test"}
     assert meta["embedder"]["kind"] == "lexical" and meta["embedder"]["neural"] is False
 
 

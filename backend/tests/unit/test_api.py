@@ -6,6 +6,7 @@ import json
 import logging
 
 import httpx
+import pytest
 
 from tests.conftest import FAKE_KEY, FakeSarvam
 
@@ -157,6 +158,7 @@ def test_hallucinated_links_removed(app_factory):
     assert "example.com" not in body["answer"] and "[link removed]" in body["answer"]
 
 
+@pytest.mark.pending_approval
 def test_draft_international_trial_not_presented(app_factory, fake_sarvam):
     body = ask(app_factory(fake_sarvam), "Can I use Digi Yatra with my ePassport on an international IndiGo flight?").json()
     assert body["answer_mode"] == "insufficient" and body["sources"] == []
@@ -232,7 +234,7 @@ def test_feedback_is_recorded_without_content(app_factory, fake_sarvam):
 def test_health_reports_index_without_secrets(app_factory):
     r = app_factory().get("/api/v1/health")
     body = r.json()
-    assert body["index"]["chunks"] == 119 and body["index"]["documents"] == 26
+    assert body["index"]["chunks"] == 176 and body["index"]["documents"] == 27  # 119 original + 57 primary
     assert body["llm"] == {"provider": "sarvam", "model": "sarvam-105b", "configured": True}
     assert FAKE_KEY not in r.text
 

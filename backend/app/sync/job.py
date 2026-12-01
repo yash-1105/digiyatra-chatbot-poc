@@ -659,7 +659,7 @@ class SyncJob:
     def _validate_index(self, records) -> None:
         from ingestion.corpus import load_corpus
 
-        chunks, corpus = load_corpus(self.s.knowledge_corpus_dir)
+        chunks, corpus = load_corpus(self.s.knowledge_corpus_dir, production=self.s.environment == "production")
         tmp = Path(tempfile.mkdtemp(prefix="pubcheck-", dir=self.s.index_dir.parent if self.s.index_dir.parent.exists() else None))
         try:
             pub = KnowledgePublication(id=0, digest="validation", record_ids=[r.id for r in records])
