@@ -379,6 +379,13 @@ DOMESTIC_WORDINGS = (
     "Is the {air} flight to {b} from {a} eligible for the trial?", "{a}-{b} {air} trial list me hai?",
     "क्या {ah} से {bh} की {airh} उड़ान ट्रायल में पात्र है?", "क्या ट्रायल में {airh} की {ah} से {bh} वाली उड़ान गिनी जाएगी?",
     "{air} {ca} to {cb} eligible for trial?", "Is {air} 777 from {a} to {b} on the trial list?",
+    # Word orders found after holdout D: the airline after the second city, the destination first, loose phrases.
+    "{ah} से {bh} {airh} से यात्रा है, क्या यह ट्रायल में है?", "{a} se {b} {air} se trip hai, trial me aata hai?",
+    "{airh} से {ah} से {bh} की यात्रा, ट्रायल में शामिल?", "{air} se {a} se {b} jaana hai, trial me count hoga?",
+    "{ah} से {bh} तक {airh} से, ट्रायल में पात्र?", "{a} se {b} tak {air} se, trial eligible?", "{a} {b} {air} trial?",
+    "{a} {air} {b} trial flight eligible?", "{air}: {a}, then {b}. in the trial?",
+    "Departing {a}, landing {b}, {air}. Trial eligible?", "{b} from {a} on {air}, trial eligible?",
+    "{b} ke liye {a} se {air}, trial me hai?", "{bh} के लिए {ah} से {airh}, ट्रायल में है?",
 )
 
 
@@ -404,7 +411,18 @@ def test_no_domestic_journey_is_ever_reported_as_listed(retriever):
                     question = wording.format(**values)
                     assert not {"listed", "list", "details"} & set(deterministic(retriever, question)), question
                     checked += 1
-    assert checked > 3000
+    assert checked > 20000
+
+
+@pytest.mark.parametrize("question,origins", [
+    ("Which Air India flights from Delhi or Mumbai are in the trial?", 2),
+    ("Air India Delhi se ya Mumbai se, trial me hai?", 2), ("Are Delhi, Mumbai and Chennai included in the trial?", 3),
+])
+def test_alternative_departure_airports_are_still_understood(question, origins):
+    from app.rag.routes import parse_route_query
+
+    route = parse_route_query(question)
+    assert len(route.origins) == origins and not route.destinations and not route.unclear
 
 
 @pytest.mark.parametrize("question", [

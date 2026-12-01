@@ -32,6 +32,12 @@ def block_network() -> None:
 
 def rows_for(job: dict) -> list[dict]:
     rows = [json.loads(x) for x in Path(job["corpus"]).read_text().splitlines()]
+    try:  # search phrases, exactly as load_corpus() attaches them (older code has none)
+        from ingestion.corpus import attach_phrases, load_phrases
+    except ImportError:
+        pass
+    else:
+        attach_phrases(rows, load_phrases(Path(job["corpus"]).parent)[0])
     if not job["primary"]:
         rows = [r for r in rows if r.get("source_tier") != 1]
     return rows + job["official"]

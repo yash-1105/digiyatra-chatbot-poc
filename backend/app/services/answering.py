@@ -22,8 +22,13 @@ _GENERAL_TOPICS = {
 
 def general_topic(question: str, *, qwen: bool = False) -> str | None:
     """Full-question allow-list: a definition plus a policy question is NOT general mode."""
-    q = normalize_query(question).replace("’", "'").strip().rstrip("?.! ")
+    q = normalize_query(question).replace("’", "'").strip().rstrip("?.!। ")
     q = re.sub(r"^(?:please\s+)", "", q)
+    # Informal Hindi and Hinglish definition questions put filler words around the name, in any order.
+    stripped = re.sub(r"(?<!\w)(?:ye|yeh|aakhir|akhir|hota|hoti|actually|exactly|ये|यह|आखिर|आख़िर|होता|होती)(?!\w)", " ", q)
+    stripped = re.sub(r"\s+", " ", re.sub(r"(?<!\w)(?:kya hai|क्या है|what is)(?!\w)", " ", stripped)).strip()
+    if stripped in {"digilocker"} and re.search(r"(?<!\w)(?:kya|क्या|what)(?!\w)", q):
+        return "digilocker"
     if qwen and re.fullmatch(r"(?:e[- ]?passport क्या (?:होता|होती) है|(?:electronic|e)[- ]?passport kya (?:hota )?hai)", q.rstrip("।")):
         return "e-passport"
     if re.fullmatch(r"why (?:does|do) (?:an? |the )?boarding pass(?:es)? (?:have|contain|include) (?:an? )?qr code(?:s)?", q):

@@ -31,6 +31,8 @@ _STR_FIELDS = [
     # Source-tier metadata (Task 4). Lists and route rows are stored as JSON text.
     "source_id", "document_type", "authority", "publication_date", "source_version", "supersedes",
     "applicable_topics", "scope", "parent_id", "route",
+    # Offline-written search phrases (JSON list): used to find a passage, never shown or sent to a provider.
+    "search_phrases",
 ]
 
 # Source priority: 1 = primary document, 2 = verified official record, 3 = original approved corpus.

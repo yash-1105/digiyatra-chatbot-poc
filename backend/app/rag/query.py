@@ -15,6 +15,7 @@ def normalize_query(text: str) -> str:
         (r"\b(?:boarding[- ]?pass|bp)\b", "boarding pass"),
         (r"\b(?:aadhar|adhaar|adhar)\b", "aadhaar"),
         (r"\b(?:don't have|doesn't have|do not have|does not have|no)\s+(?:an?\s+)?aadhaar\b", "without aadhaar"),
+        (r"\baadhaar (?:card )?(?:abhi |ab tak |अभी )?(?:not|nahi|nhi) (?:bana\w*|बना)", "without aadhaar"),
         (r"\bepassport(s?)\b", r"e-passport\1"),
         (r"\b(?:iphone|i-phone|ipad)\b", "ios"),
         (r"\bplaystore\b", "play store"),
@@ -29,6 +30,9 @@ def normalize_query(text: str) -> str:
 
 def query_intent(text: str) -> str | None:
     q = normalize_query(text)
+    if re.search(r"\bhow many\b.{0,60}\bairports?\b|\bairports?\b.{0,30}\bhow many\b", q) and not re.search(
+            r"\binternational (?!airport)|\btrials?\b|\bupcoming\b|\bplanned\b|\bfuture\b", q):
+        return "airport_catalog"
     if re.search(r"\be[- ]?passports?\b", q) and re.search(r"\b(digi yatra|international|travel)\b", q):
         return "epassport_scope"
     if re.search(r"\b(?:international (?:flights?|travel|passengers?|journeys?)|abroad|overseas)\b", q):
@@ -60,8 +64,11 @@ def query_intent(text: str) -> str | None:
         return (
             "child_without_aadhaar" if re.search(r"\b(child|children|minor|infant|kid)\b", q) else "aadhaar_requirement"
         )
-    if re.search(r"\b(selfie|face|photo)\b", q) and re.search(r"\b(error|fail\w*|unreal|capture|blurry)\b", q):
+    if re.search(r"\b(selfie|face|photo)\b", q) and re.search(r"\b(error|fail\w*|unreal|capture|blurry|reject\w*|not accept\w*|accept\w* not)\b", q):
         return "selfie_problem"
+    if re.search(r"\b(child|children|minors?|dependents?|kids?|son|daughter)\b", q) and re.search(
+            r"\b(add|adding|create)\b", q) and not re.search(r"\b(?:e-?passports?|boarding pass|trial|international|delete|remove)\b", q):
+        return "dependent_add"
     if re.search(r"\b(otp|one.time password)\b", q) and re.search(
         r"\b(receiv\w*|getting|arriv\w*|problem|fail\w*)\b", q
     ):
@@ -77,6 +84,7 @@ def query_intent(text: str) -> str | None:
     if re.search(r"\b(download|install)\b", q) or (
         re.search(r"\b(android|ios|play store|app store)\b", q)
         and re.search(r"\b(use|work|available|only|also|on|download|app)\b", q)
+        and not re.search(r"\b(?:bright\w*|screen|crash\w*|errors?|stuck|freez\w*|hang\w*|slow|problems?|issues?|fail\w*)\b", q)
     ):
         return "app_download"
     if re.search(r"\b(register\w*|registration|enrol\w*)\b", q):
@@ -108,6 +116,7 @@ INTENT_TERMS = {
     "registration": "register registration aadhaar digilocker otp selfie",
     "otp_problem": "otp receiving mobile verification network uidai",
     "selfie_problem": "selfie capture unreal image lighting background glasses",
+    "dependent_add": "add child family members dependent minor guardian account",
 }
 
 
@@ -216,6 +225,8 @@ def intent_match(intent: str | None, chunk: dict) -> float:
         return float(all(w in text for w in ("boarding pass", "upload", "fail", "qr")))
     if intent == "registration":
         return float(all(w in text for w in ("register", "digilocker", "otp", "selfie")))
+    if intent == "dependent_add":
+        return float("add" in text and "dependent" in text and "guardian" in text)
     if intent == "otp_problem":
         return float("otp" in text and "network" in text and "uidai" in text)
     if intent == "selfie_problem":

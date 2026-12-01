@@ -96,6 +96,7 @@ def cmd_index(settings) -> None:
     all_chunks = chunks + [record_chunk(r, i) for i, r in enumerate(records)]
     n = index.build(all_chunks, embedder, extra_meta={
         "embedder_reason": reason, "corpus_sha256": corpus["corpus_sha256"],
+        "phrases_sha256": corpus.get("phrases_sha256"),
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
         "official_records": len(records), "base_chunk_count": len(chunks),
@@ -155,6 +156,8 @@ def cmd_ensure_index(settings) -> int:
         meta = index.meta()
         if meta.get("corpus_sha256") != corpus["corpus_sha256"]:
             reason = "built from a different corpus"
+        elif meta.get("phrases_sha256") != corpus.get("phrases_sha256"):
+            reason = "search phrases changed"
         elif meta.get("requested_provider") != settings.embedding_provider:
             reason = "embedding provider setting changed"
         elif meta.get("index_schema") != INDEX_SCHEMA:

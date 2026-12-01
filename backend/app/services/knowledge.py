@@ -22,6 +22,7 @@ from app.db.session import Database, utcnow
 from app.rag import clock
 from app.rag.query import INTENT_TERMS, normalize_query
 from app.rag.retriever import RetrievedChunk
+from app.rag.tiers import AIRPORT_COUNT
 from app.security.guardrails import assess_input
 from app.services.faq import stable_json
 
@@ -174,7 +175,8 @@ def verified_payload(source_id: str, html: str) -> dict:
 
 def domestic_airport_catalog(question: str, intent: str | None) -> bool:
     q = normalize_query(question)
-    return intent == "airport_catalog" or (
+    return intent == "airport_catalog" or bool(AIRPORT_COUNT.search(q) and re.search(r"\bdomestic\b|\bdigi yatra\b", q)
+                                               and not re.search(r"\btrials?\b|\be-passport\b", q)) or (
         not intent and bool(re.search(r"\bairports?\b", q))
         and bool(re.search(r"\b(?:how many|count|all|39|24)\b|सूची|कितने|kitne", q))
         and bool(re.search(r"\bdigi yatra\b", q))

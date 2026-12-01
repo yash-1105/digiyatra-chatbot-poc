@@ -171,6 +171,16 @@ _NOT_A_PLACE = frozenset(
     "which what international domestic abroad overseas other foreign direct eligible trial digi yatra my our me you your airport "
     "flight flights flying direct air indigo kaunsi kaun koi sabhi saari all wali wale trial international digi yatra travel ke ki ka "
     "departure depart departing leave leaving can और या यात्रा उड़ान उड़ानें जाने जा की का के कौन सभी सारी वाली वाले".split())
+_GAYA_VERB = re.compile(r"\b(?:ho|ban|bun|mil|aa|reh|rah|kho|bhool|bhul|ruk|atak|hat|nikal|chal|chala|kar|gir|toot|tut|khatam|diya|liya|kiya|"
+                        r"phas|fas|badal|khul|de|le|mar|jal|pahunch|pohoch|ud|chhut|chut|bhej|bheja|bataya|banaya|lag|bhar|kat|mit|jud|"
+                        r"dikh|bolaa?|likha|lagaya|hataya|band ho)\s+gaya\b(?!\s+(?:airport|se|to|from|ke liye|tak|flight|jaa?na))")
+_AIRLINE_NAMES = "|".join(pattern for _, _, pattern in AIRLINES.values())
+_PLACE_NAMES = "|".join(re.escape(p) for p in sorted(_PLACES, key=len, reverse=True))
+_REPLACED = re.compile(rf"\b(?:instead of|rather than|not)\s+(?:{_AIRLINE_NAMES}|{_PLACE_NAMES})(?!\w)|"
+                       rf"(?<!\w)(?:{_AIRLINE_NAMES}|{_PLACE_NAMES})\s+(?:ki jagah|ke badle|ke bajaye?|की जगह|के बदले|के बजाय)(?!\w)")
+# Only a plain connector makes two departure airports alternatives ("Delhi or Mumbai", "Delhi se ya Mumbai se").
+_ALTERNATIVES = re.compile(r"(?:\s*\([a-z]{3}\))?(?:\s*airports?)?(?:\s+(?:se|से))?\s*"
+                           r"(?:,|/|,?\s*(?:\b(?:or|and|ya|aur)\b|या|और))\s*(?:from\s+|the\s+)*")
 _CHOICE = re.compile(r"\b(?:or|and|ya|aur)\b|या|और|,|/")
 _ELIGIBLE = re.compile(
     r"\b(?:eligib\w*|cover(?:ed|s)?|includ\w+|part of|listed|participat\w*|allowed|valid|support\w*|available|applicable|"
@@ -178,14 +188,15 @@ _ELIGIBLE = re.compile(
     r"\b(?:use|avail|digi yatra)\b.{0,60}\b(?:can|sakt[aei])\b|\bwhich\b.{0,40}\b(?:flights?|routes?|airlines?)\b")
 _LISTING = re.compile(r"\b(?:airlines?|routes?|flights?)\b")
 _ALL = re.compile(r"\b(?:all|every|any|each)\b")
-_MY_FLIGHT = re.compile(r"\b(?:my|this|a particular|our|meri|hamari|apni)\s+(?:wali\s+|वाली\s+|international\s+)?(?:flight|route|journey)\b")
+_MY_FLIGHT = re.compile(r"\b(?:my|this|a particular|our|meri|hamari|apni)\s+(?:[\w\u0900-\u097f]+\s+){0,3}?(?:flight|route|journey)\b")
 # The question is (also) about something other than list membership: answer with full evidence instead.
 _OTHER = re.compile(
     r"\bboarding gates?\b|\bpre-?sha\b|\bpesc\b|\bterminal entry\b|\btouch ?points?\b|\bchild\w*|\bminors?\b|\binfants?\b|"
     r"\bvisa\b|\bnfc\b|\bchip\b|\bscan\w*|\bupload\w*|\bboarding pass\b|\bbaggage\b|\bluggage\b|\bcredentials?\b|\baadhaar\b|"
     r"\blicen[cs]e\b|\bstatus\b|\bstatuses\b|\breject\w*|\bpending\b|\bnotif\w*|\bdelet\w*|\bdata\b|\bprivacy\b|\bstor(?:ed?|age)\b|"
     r"\bimmigration\b|\bdocuments?\b|\bmandatory\b|\bversion\b|\bdownload\w*|\bregist\w*|\bforeign\w*|\bemail\b|\bfeedback\b|"
-    r"\berrors?\b|^when\b|\bwhen (?:do|does|did|is|are|will|should|can)\b|\bhow\b(?! about)|\bwhy\b|\bphysical\b|\bextend\w*|\bextension\b|\bcontinu\w*|\bwho\b")
+    r"\berrors?\b|^when\b|\bwhen (?:do|does|did|is|are|will|should|can)\b|\bhow\b(?! about)|\bwhy\b|\bphysical\b|\bextend\w*|\bextension\b|\bcontinu\w*|\bwho\b|"
+    r"\bwhat (?:happens|if|should|do|to)\b|\bkya kar\w*|क्या कर\w*|\b(?:steps?|procedure|process)\b|\bfail(?:s|ed|ing|ure)?\b|\bnot work\w*|\bstuck\b|\bproblems?\b")
 
 
 @dataclass(frozen=True)
@@ -211,6 +222,7 @@ class RouteQuery:
     arrival: bool = False
     every: bool = False      # "are ALL IndiGo flights …"
     generic: bool = False    # "which airlines and flights are eligible?"
+    personal: bool = False   # "is MY flight …": needs the flight number or at least both ends of the journey
     unspecified: bool = False  # "is my flight eligible?" without any detail
     eligibility: bool = False
     pure: bool = False       # only asks about list membership
@@ -239,6 +251,10 @@ def parse_route_query(text: str) -> RouteQuery:
     def blank(m: re.Match) -> str:
         return " " * len(m.group())
 
+    # Hinglish "ban gaya" / "ho gaya" ("became") is a verb, not the city of Gaya.
+    work = _GAYA_VERB.sub(blank, work)
+    # "<new> instead of <old>" / "<old> ki jagah <new>": drop the airline or place that is replaced.
+    work = _REPLACED.sub(blank, work)
     for m in _FLIGHT.finditer(q):
         if not (_YEAR.fullmatch(m.group(2)) and m.group(1).isalpha()):
             r.flights.append((m.group(1).replace(" ", "").upper(), m.group(2)))
@@ -265,23 +281,29 @@ def parse_route_query(text: str) -> RouteQuery:
     unknown: list[frozenset[str]] = []
     last_origin: int | None = None  # where the previous explicit origin ended
     last_place: int | None = None
-    unclear = False
+    last_india: tuple[int, frozenset[str]] | None = None
+    unclear = two_in_india = False
     for start, end, group in sorted(spans):
         between = work[last_place:start] if last_place is not None else ""
         follows_origin = last_origin is not None and last_origin == last_place
         before, after = work[max(0, start - 30):start], work[end:end + 20]
         if re.search(r"\($", before) and any(group <= known for known in (*r.origins, *r.destinations, *unknown)):
             continue  # "Chennai (MAA)": the same airport named twice
+        if all(AIRPORTS[c][2] for c in group):
+            if last_india and last_india[1] != group and not _ALTERNATIVES.fullmatch(work[last_india[0]:start]):
+                two_in_india = True
+            last_india = (end, group)
         if _VIA_BEFORE.search(before):
             r.transit = True
         elif _DEST_BEFORE.search(before) and not (before.rstrip().endswith("for") and all(AIRPORTS[c][2] for c in group)):
             r.destinations.append(group)
+        elif follows_origin and not _CHOICE.search(between):
+            # "X se Y ...": the place after an origin is where the journey goes, also in "X se Y Air India se",
+            # where the second "se" belongs to the airline.
+            r.destinations.append(group)
         elif _ORIGIN_AFTER.match(after):
             r.origins.append(group)
             last_origin = end
-        elif follows_origin and not _CHOICE.search(between):
-            # Hinglish "X se Y ...": the place after an origin is where the journey goes.
-            r.destinations.append(group)
         elif _DEST_AFTER.match(after):
             r.destinations.append(group)
         elif _ORIGIN_BEFORE.search(before):
@@ -308,6 +330,10 @@ def parse_route_query(text: str) -> RouteQuery:
                 word = m.group(1)
                 if word not in known and word not in _NOT_A_PLACE and word.upper() not in AIRPORTS and not _ELIGIBLE.match(word):
                     r.unclear = True
+    # Fail safe, whatever the wording: two Indian places that are not plain alternatives, and no foreign
+    # destination, may be a domestic journey. That never gets a fixed eligibility answer.
+    if (two_in_india and not r.destinations) or (not r.destinations and re.search(r"(?<!\w)गया\s+(?:के लिए|तक|जा\w*)", q)):
+        r.unclear = True
     if unclear and len([g for g in r.origins if all(AIRPORTS[c][2] for c in g)]) > 1 and not r.destinations:
         r.unclear = True  # two Indian places in an unknown direction: never guess an eligibility answer
     r.transit = r.transit or bool(TRANSIT.search(work))
@@ -322,6 +348,7 @@ def parse_route_query(text: str) -> RouteQuery:
             _MY_FLIGHT.search(q) or (r.airlines and re.search(r"\bflights?\b", work)))) or bool(
         r.flights and re.search(r"\blists?\b", work))
     r.every = bool(_ALL.search(work))
+    r.personal = bool(_MY_FLIGHT.search(q))
     r.generic = not r.specific and r.eligibility and bool(_LISTING.search(work)) and bool(
         re.search(r"\b(?:which|what|list|all|any|every)\b", work))
     r.unspecified = not r.specific and not r.generic and r.eligibility and bool(_MY_FLIGHT.search(q))
@@ -424,6 +451,10 @@ class RouteTable:
             return out
         if q.unspecified:
             return [RouteVerdict("details")]
+        if q.personal and not q.destinations and not out:
+            # One person's flight cannot be judged from the airline or the departure airport alone.
+            return [RouteVerdict("details", self._select(q, airline=known[0] if len(known) == 1 else None),
+                                 airline=known[0] if len(known) == 1 else None, origin=origin)]
         if q.origins and not any(o in self.origins for g in q.origins for o in g):
             return [*out, RouteVerdict("origin", origin=origin, destination=dest)]
         for code in known or [None]:

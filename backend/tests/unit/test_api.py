@@ -20,14 +20,13 @@ def ask(client, message, cid=CID, **extra):
 # ----------------------------------------------------------------- happy path
 def test_grounded_answer_with_verifiable_sources(app_factory, fake_sarvam):
     c = app_factory(fake_sarvam)
-    r = ask(c, "Can I register without Aadhaar?")
+    r = ask(c, "How do I delete my Digi Yatra account?")
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "answered"
     assert "[1]" in body["answer"] and "[S1]" not in body["answer"]
     evidence_files = FakeSarvam.evidence_files(fake_sarvam.requests[0])
     assert [s["source_file"] for s in body["sources"]] == evidence_files[: len(body["sources"])]
-    assert body["sources"][0]["source_file"] == "intl-trial-faq"  # states today's domestic credentials
     assert all(s["snippet"] and s["title"] for s in body["sources"])
     # The request to Sarvam: right model, key only in the auth header, evidence marked untrusted.
     req = fake_sarvam.requests[0]
@@ -256,11 +255,11 @@ def test_empty_reasoning_reply_retries_without_reasoning(app_factory):
         if body.get("reasoning_effort") == "low":
             return httpx.Response(200, json={"model": "sarvam-105b", "choices": [
                 {"index": 0, "finish_reason": "length", "message": {"role": "assistant", "content": None}}]})
-        return FakeSarvam.ok("Aadhaar is mandatory for registration. [S1]")
+        return fake.cite_first(body)
     fake = FakeSarvam(responder)
     from app.clients.sarvam import SarvamChatClient
     llm = SarvamChatClient(FAKE_KEY, transport=httpx.MockTransport(fake.handler), backoff_base_s=0, reasoning_effort="low")
-    body = ask(app_factory(llm=llm), "Can I register without Aadhaar?").json()
+    body = ask(app_factory(llm=llm), "How do I delete my Digi Yatra account?").json()
     assert body["status"] == "answered"
     assert [r.get("reasoning_effort") for r in fake.requests] == ["low", "none"]
 

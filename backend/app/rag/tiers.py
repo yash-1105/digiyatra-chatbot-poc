@@ -15,6 +15,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal
 
 from app.rag.embeddings import tokenize
@@ -22,8 +23,15 @@ from app.rag.multilingual import HINDI_STOP
 from app.rag.query import evidence_tokens, normalize_query
 from app.rag.routes import RouteQuery, RouteTable, parse_route_query
 
-POLICY_VERSION = "2026-12-01-v1"  # part of the cache key: changing priority rules invalidates cached answers
-MAX_FACETS = 3
+POLICY_VERSION = "2026-12-01-v2"  # part of the cache key: changing priority rules invalidates cached answers
+PHRASE_WEIGHT = 0.6     # search phrases only rank passages that passed every scope, date and approval check
+WORDS_CONFIDENT = 0.55  # a word match this good is never reordered by search phrases
+PHRASE_MIN = 0.24       # … enough to keep a passage whose words differ from the question's
+PHRASE_RELATED = 0.40   # … and may suggest a related record, which never counts as a complete answer by itself
+PHRASE_STRONG = 0.36    # a passage this similar, and better by PHRASE_MARGIN, overrules a guessed intent
+PHRASE_MARGIN = 0.10
+PHRASE_LEAD = 0.40      # … and leads over a weak word match only with a difference this large
+MAX_FACETS = 5  # further parts are reported as unanswered, never silently dropped
 
 RELATED_WEIGHT = 1.6  # matched term weight (about one specific word) a trial record needs to be evidence
 COVERED = 0.55        # share of the facet's (weighted) terms a record must cover to answer it alone
@@ -51,8 +59,12 @@ _TRIAL = re.compile(
 _STRONG = re.compile(r"\binternational(?!\s+airport\b)|\babroad\b|\boverseas\b|\be?-?passports?\b|\bdy-?ipt\b|\btrials?\b|"
                      r"\bimmigration\b|\bvisas?\b|\bnfc\b|\bmrz\b|\bnot for boarding\b")
 _DOMESTIC = re.compile(r"\bdomestic\b|\bwithin india\b|\binside india\b")
-_QUESTION_WORD = (r"(?:how|what|where|which|when|why|who|can|could|is|are|do|does|will|should|"
-                  r"kya|kaise|kahan|kab|kitn[ea]|kaun\w*|क्या|कैसे|कहाँ|कहां|कब|कितने|कितना|कौन\w*|किन)")
+_SUBJECT = r"(?:the|it|this|that|they|there|i|we|you|he|she|my|our|any|anyone|digi)"
+# "has/was/must …" starts a question only when a subject follows: "and has his own passport" does not.
+_QUESTION_WORD = (r"(?:how|what|where|which|when|why|who|whom|whose|can|could|is|are|do|does|will|should|"
+                  rf"(?:was|were|did|would|must|may|am)(?=\s+{_SUBJECT}\b)|(?:has|had)(?=\s+(?:the|it|this|that|there|any|anyone|digi)\b)|"
+                  r"have(?=\s+(?:they|you|there)\b)|kis\w*|kidhar|kaha|"
+                  r"kya|kia|kaise|kese|kahan|kab|kitn[eai]|kaun\w*|kon\w*|कितनी|कहां|किस\w*|क्या|कैसे|कहाँ|कहां|कब|कितने|कितना|कौन\w*|किन)")
 _JOIN = re.compile(rf"(?<=[?!।])\s+|\s*,\s*(?:and|also|aur|और|तथा)\s+|\s*,\s+(?={_QUESTION_WORD}\s)|\s*(?:[,;]\s*|\s)(?:and|also|aur|और|तथा)\s+(?=(?:(?:currently|also|then|abhi|अभी|फिर|phir)\s+)?{_QUESTION_WORD}(?:\s|$))", re.I)
 _ASKS = re.compile(rf"\?|(?<!\w){_QUESTION_WORD}(?!\w)", re.I)
 # The travel date (or the question itself) lies after a closed window, or asks about a continuation.
@@ -81,6 +93,7 @@ _PHRASES = [(re.compile(p), r) for p, r in (
     (r"\b(?:passport control|emigration|border (?:officers?|checks?))\b(?:\s+officers?)?", " immigration "),
     (r"\b\d{1,2}[- ]?(?:years?|yrs?|months?|saal|sal|साल)(?:[- ]?old|\s+(?:ka|ki|ke|का|की|के))\b", " minor "),
     (r"\b(?:hard cop(?:y|ies)|(?:actual|paper|real|original)\s+(?=(?:e[- ]?)?passports?))", " physical "),
+    (r"\bcarry on\b(?! (?:bags?|baggage|luggage|items?))", " continue "),
     (r"\b(?:runs? out|running out|valid (?:till|until|up to)|good (?:till|until))\b", " expiry "),
     (r"\b(?:have|need|got|forced) to (?:use|take) (?:digi yatra|it|this)\b|\bmust (?:i|we|you) use\b", " mandatory "),
     (r"\b(?:normal|regular|manual|usual|ordinary|general) (?:queues?|lines?|counters?|process(?:es)?|way|route|entry)\b",
@@ -102,7 +115,7 @@ _PHRASES = [(re.compile(p), r) for p, r in (
     (r"\bdriving licen[cs]es?\b", " drivinglicence "),
     (r"\b(?:verifiable credentials?|vcs?|credentials?)\b", " credential "),
     (r"\bboarding (?:pass|passes|card|cards)\b|\bbp\b", " boardingpass "),
-    (r"\bhand (?:baggage|luggage)\b|\bcarry[- ]?on\b", " cabin baggage "),
+    (r"\bhand (?:baggage|luggage)\b|\bcarry-on\b|\bcarry ?on (?:bags?|baggage|luggage|items?)\b", " cabin baggage "),
     (r"\b(?:check[- ]?in|checked) (?:baggage|luggage|bags?)\b", " baggage "),
     (r"\bproof of deletion\b|\bdeletion (?:confirmation|receipt|message)\b", " deletion acknowledgement "),
     (r"\bboarding gates?\b", " boardinggate "),
@@ -282,6 +295,8 @@ class Facet:
     inherited: bool = False       # scope taken from the conversation or another part of the question
     route: RouteQuery = field(default_factory=RouteQuery)
     context: str = ""             # the user's previous question, for pronoun-only follow-ups
+    earlier: str = ""             # the user's previous question; only used to compare with search phrases
+    similar: dict[str, float] = field(default_factory=dict, repr=False)  # search-phrase similarity per passage
     historical: bool = False      # asks about the past
     after: bool = False           # asks about the time after a closing date
     # Filled by the staged search:
@@ -300,6 +315,11 @@ class Match:
     weight: float = 0.0           # absolute weight of the matched terms
     matched: int = 0              # number of distinct matched terms
     missing: frozenset[str] = frozenset()  # subjects the knowledge base knows about that this record does not address
+    phrase: float = 0.0           # similarity to the record's search phrases (ranking only, see app.rag.phrases)
+
+
+def rank_score(m: Match) -> float:
+    return m.score + PHRASE_WEIGHT * m.phrase
 
 
 def place_and_airline_names() -> set[str]:
@@ -346,7 +366,8 @@ def asks_credentials(text: str) -> bool:
 
 def asks_extension(text: str) -> bool:
     """Does the question ask whether the window was, or will be, extended or widened?"""
-    return bool(re.search(r"\bguarante\w*|\bextend\w*|\bextension\b|\broll ?out\b|\bwider\b|\bpermanent\w*", normalize_query(text)))
+    return bool(re.search(r"\bguarante\w*|\b(?:carry|go|keep) (?:on|going) (?:past|after|beyond|into)\b|\b(?:past|beyond) (?:the )?(?:end of )?"
+                          r"(?:december|the year|31)|\bcontinu\w* (?:past|after|beyond|into)\b|\bextend\w*|\bextension\b|\broll ?out\b|\bwider\b|\bpermanent\w*", normalize_query(text)))
 
 
 def scope_of(text: str, route: RouteQuery) -> Scope:
@@ -393,7 +414,7 @@ def split_facets(question: str) -> list[str]:
         lead = ""
     if lead:
         out = [*out[:-1], f"{out[-1]} {lead}"] if out else [lead]
-    return [*out[:MAX_FACETS - 1], " ".join(out[MAX_FACETS - 1:])] if len(out) > MAX_FACETS else out
+    return out
 
 
 def analyse(question: str, previous: list[str] | None = None, follow_up: bool = False) -> list[Facet]:
@@ -407,7 +428,7 @@ def analyse(question: str, previous: list[str] | None = None, follow_up: bool = 
     whole = parse_route_query(question)
     # The places and the flight number may be spread over several sentences. A question only about list membership stays in one piece.
     single = whole.pure and bool(whole.flights) and not whole.domestic
-    for text in [question] if single else split_facets(question):
+    for text in [question] if single else split_facets(question)[:MAX_FACETS]:
         route = parse_route_query(text)
         short = len(text.split()) <= 8
         if (follow_up or short) and last_scope == "trial" and not route.eligibility:
@@ -418,6 +439,7 @@ def analyse(question: str, previous: list[str] | None = None, follow_up: bool = 
         pronoun = bool(_PRONOUN.search(q))
         if follow_up and previous and (pronoun or not terms(text)):
             facet.context = previous[-1]
+        facet.earlier = previous[-1] if previous and (follow_up or short) else ""
         if facet.scope == "domestic" and pronoun and follow_up and last_scope == "trial" and not route.domestic:
             facet.scope, facet.inherited = "trial", True  # "Can I use it for domestic travel?" about the ePassport
         if facet.scope == "neutral" and (follow_up or short) and last_scope != "neutral":
@@ -455,6 +477,8 @@ class PrimaryKnowledge:
         n = len(docs)
         self._position = {c["record_id"]: i for i, c in enumerate(self.records)}
         self.domestic_rule = next((c for c in self.records if DOMESTIC_RULE.search(c["text"])), None)
+        self.trial_credential_rule = next((c for c in self.records if re.search(
+            r"aadhaar[^.]*driving licen[cs]e[^.]*\bnot used\b[^.]*\binternational\b", c["text"], re.I)), None)
         self._vocabulary = set().union(*self._heads, *self._bodies)
         self._idf = {t: math.log(1 + (n - c + 0.5) / (c + 0.5)) for t, c in df.items()}
         self._unseen = math.log(1 + n / 2) * 0.75  # names and typos should not decide the match alone
@@ -490,7 +514,7 @@ class PrimaryKnowledge:
             out.append(Match(chunk, coverage, 0.55 * coverage + 0.25 * heading + 0.20 * precision + 0.15 * related,
                              heading, exact, known, weight + 0.15 * self._w(context & (head | body)),
                              len(own & (head | body)) + bool(context & (head | body)),
-                             frozenset(t for t in own - head - body if t in self._idf)))
+                             missing=frozenset(t for t in own - head - body if t in self._idf)))
         out.sort(key=lambda m: (round(m.score, 6), m.chunk["chunk_id"]), reverse=True)
         return out
 
@@ -543,6 +567,7 @@ _LEGACY_INTERNATIONAL = re.compile(
     r"\bprocessing international passengers\b|\bdoes not (?:support|work on) international\b", re.I | re.S)
 # "Other IDs may come later" predates the domestic credentials the primary document lists as supported.
 _LEGACY_IDS = re.compile(r"\bother id options\b.{0,60}\bfuture\b", re.I | re.S)
+_AADHAAR_ONLY = re.compile(r"\baadhaar is (?:mandatory|compulsory|the only)\b(?![^.]*\b(?:minors?|child))", re.I)
 DOMESTIC_RULE = re.compile(r"\bdomestic digi yatra journeys?\b.{0,60}\bcredentials?\b", re.I | re.S)
 _AIRPORT_LIST = re.compile(r"(?m)^\d+\.\s*\([A-Z]{3}\)")
 
@@ -552,7 +577,7 @@ def legacy_claims(chunk: dict) -> set[str]:
     found = set()
     if _LEGACY_INTERNATIONAL.search(chunk["text"]):
         found.add("international_scope")
-    if _LEGACY_IDS.search(chunk["text"]):
+    if _LEGACY_IDS.search(chunk["text"]) or _AADHAAR_ONLY.search(chunk["text"]):
         found.add("credential_options")
     if _AIRPORT_LIST.search(chunk["text"]) and "currently support" in (chunk.get("question") or "").lower():
         found.add("airport_count")
@@ -607,3 +632,34 @@ def coverage_of(facet_text: str, texts: list[str], idf: dict[str, float]) -> flo
     unseen = max(idf.values(), default=1.0)
     weight = {t: idf.get(t, unseen) for t in want}
     return sum(w for t, w in weight.items() if t in have) / sum(weight.values())
+
+
+@lru_cache(maxsize=1)
+def _place_words() -> frozenset[str]:
+    return frozenset(w for name in place_and_airline_names() for w in tokenize(name))
+
+
+_CATALOG_WORDS = frozenset(tokenize(
+    "every each documented digi yatra airport airports city cities which what where list lists listed support supports supported supporting available "
+    "availability availabl current currently today now latest count total number many all name names domestic india indian "
+    "country live enabled operational covered cover included include participating participate use used using can work works "
+    "working service facility tell show give please know want need official full complete updated new old older historical "
+    "previous compare versus ministry announcement announced november according report reported december 2024 2025 2026 "
+    "24 39 terminal terminals kahan konse kaunse kaun saare sabhi abhi right there have has far across start started"))
+
+
+AIRPORT_COUNT = re.compile(r"\bhow many\b.{0,60}\bairports?\b|\bairports?\b.{0,60}\bhow many\b|"
+                    r"\b(?:24|39)\b(?!\s*(?:hours?|hrs?|ghante|घंटे)).{0,40}\bairports?\b|\bairports?\b.{0,60}\b(?:24|39)\b(?!\s*(?:hours?|hrs?|ghante|घंटे))|"
+                    r"\b(?:total|count|number of)\b.{0,40}\bairports?\b|\bairports?\b.{0,40}\b(?:total|count)\b|"
+                    r"(?:kitn[eai]|कितने|कितनी)\s+(?:\S+\s+){0,2}airports?\b")
+
+
+def only_about_airport_coverage(question: str) -> bool:
+    """May the fixed airport-count reply answer the WHOLE question? Not when it names another subject
+    ("is there a smoking room at Goa airport?")."""
+    if AIRPORT_COUNT.search(normalize_query(question)):
+        return True  # whatever else is said, a count or the old 24-airport list needs the verified figure
+    words = [w for w in tokenize(normalize_query(question)) if w not in _CATALOG_WORDS and w not in _place_words()]
+    known_filler = {"ke", "ka", "ki", "ko", "me", "mein", "se", "par", "pe", "hai", "hain", "he", "kya", "ho", "raha", "rahi", "chal",
+                    "hisab", "wale", "wali", "wala", "aur", "kr", "kar", "batao", "bata", "do", "karta", "karte", "karti", "milega"}
+    return not [w for w in words if w not in known_filler]

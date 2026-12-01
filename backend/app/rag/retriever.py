@@ -11,9 +11,10 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from app.db.session import utcnow
-from app.rag import clock, tiers
+from app.rag import clock, credentials, tiers
 from app.rag.embeddings import Embedder, features, tokenize
 from app.rag.multilingual import HINGLISH, TERMS
+from app.rag.phrases import PhraseIndex, own_phrases
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
 from app.rag.spelling import Spelling
 from app.rag.store import LEGACY, OFFICIAL, PRIMARY, KnowledgeIndex, tier_of
@@ -127,6 +128,7 @@ class Plan:
     hits: dict[int, list[RetrievedChunk]]  # facet position -> evidence found so far
     # Set by stage 1: the primary document (or newer official evidence replacing it) is part of the answer.
     used: bool = False
+    unanswered: int = 0  # parts beyond the limit: the passenger is told to ask them separately
 
     @property
     def expired(self) -> list[tiers.Facet]:
@@ -217,6 +219,10 @@ def _lapsed(c: dict) -> bool:
     return bool(c.get("retain_until")) and utcnow().isoformat(timespec="seconds") >= c["retain_until"]
 
 
+# Triggered by a single common word ("register"), so a clearly better passage may overrule it.
+BROAD_INTENTS = {"registration"}
+
+
 class Retriever:
     def __init__(
         self,
@@ -253,6 +259,10 @@ class Retriever:
         # URLs and file paths otherwise drown out the short FAQ / store-listing text.
         self._tokens = [tokenize(normalize_query(re.sub(r"https?://\S+", " ", c["embed_text"]))) for c in self._chunks]
         self._bm25 = BM25(self._tokens)
+        self._phrases = PhraseIndex(
+            [(c["chunk_id"], json.loads(c.get("search_phrases") or "[]") or own_phrases(c)) for c in everything
+             if c["record_type"] not in ("route_row", "video", "account_profile")],
+            lambda text: [w for w in tokenize(normalize_query(text)) if w not in ("digi", "yatra")])
         self._count = len(everything)
         self._has_official = any(tier_of(c) == OFFICIAL and c.get("record_type") not in ("video", "account_profile")
                                  for c in self._chunks)
@@ -311,6 +321,8 @@ class Retriever:
 
     def lookup(self, chunk_id: str) -> dict | None:
         """Citation lookup: only approved, indexed chunks resolve."""
+        if chunk_id.endswith(":domestic") and (rule := self.domestic_credentials()) and rule.chunk_id == chunk_id:
+            return self._by_id.get(chunk_id.removesuffix(":domestic"))
         c = self._by_id.get(chunk_id)
         return None if c is None or _lapsed(c) else c
 
@@ -383,32 +395,62 @@ class Retriever:
     def plan(self, question: str, previous: list[str] | None = None, *, follow_up: bool = False) -> Plan:
         """Stage 1: match every part of the question against the primary document and judge coverage."""
         plan = Plan(tiers.analyse(question, previous, follow_up), {})
+        if len(plan.facets) > 1:
+            plan.unanswered = max(0, len(tiers.split_facets(question)) - len(plan.facets))
+        for facet in plan.facets:
+            facet.similar = self._phrases.scores(facet.text)
+            if facet.earlier:  # a short follow-up only makes sense together with the question before it
+                both = self._phrases.scores(f"{facet.earlier} {facet.text}")
+                facet.similar = {k: max(v, both[k]) for k, v in facet.similar.items()}
         for i, facet in enumerate(plan.facets):
             plan.hits[i] = self._primary_stage(facet) if self.primary else []
         plan.used = any(plan.hits.values())
         return plan
 
     def _primary_stage(self, facet: tiers.Facet) -> list[RetrievedChunk]:
+        question = credentials.follow_up(facet.text, facet.earlier, trial=facet.scope == "trial")
+        if question and question.pure and question.kind != "international" and (rule := self.domestic_credentials()):
+            # Domestic and trial rules are separate passages, so neither can be read as the other.
+            facet.status, facet.tiers = "covered", [PRIMARY]
+            extra = None
+            if self.window_open():
+                extra = (self.primary.trial_credential_rule if question.kind == "both"
+                         else self.primary.domestic_rule if question.subject == "epassport" else None)
+            return [rule, *([self.record_hit(extra)] if extra else [])]
+        return self._trial_stage(facet)
+
+    def _trial_stage(self, facet: tiers.Facet) -> list[RetrievedChunk]:
         p = self.primary
         assert p is not None
         route = (p.routes is not None and facet.scope == "trial" and facet.route.eligibility
                  and (facet.route.specific or facet.route.generic))
-        ranked = [m for m in p.rank(facet) if self._applies(facet, m)]
+        ranked = [m for m in (replace(m, phrase=facet.similar.get(m.chunk["chunk_id"], 0.0)) for m in p.rank(facet))
+                  if self._applies(facet, m)]
+        # At least one subject word must agree too: familiar wording around an unknown subject ("lounge") is not enough.
+        similar = max((m for m in ranked if facet.scope == "trial" and m.matched), key=lambda m: (m.phrase, m.chunk["chunk_id"]), default=None)
+        if similar and similar.phrase < tiers.PHRASE_RELATED:
+            similar = None
+        by_words = [m for m in ranked if m.coverage >= tiers.RELATED]
+        if not (ranked and ranked[0].coverage >= tiers.COVERED):  # no confident word match: use both signals
+            ranked.sort(key=lambda m: (round(tiers.rank_score(m), 6), m.chunk["chunk_id"]), reverse=True)
         matches = [m for m in ranked if m.coverage >= tiers.RELATED]
+        if (not matches and facet.scope != "trial" and tiers.asks_credentials(facet.text)
+                and "minor" not in tiers.terms(f"{facet.earlier} {facet.text}") and (rule := self.domestic_credentials())):
+            facet.status, facet.tiers = "partial", [PRIMARY]  # more than the rule is asked: the lower tiers add the rest
+            return [rule]
         if not matches and facet.scope == "trial" and (not facet.inherited or facet.context):
             # A long, informal trial question: unfamiliar words must not hide the closest records. They are
             # related evidence only ("partial"), so the lower tiers are still searched.
             best = max((m.weight for m in ranked), default=0.0)
             matches = [m for m in sorted(ranked, key=lambda m: (round(m.weight, 6), m.score, m.chunk["chunk_id"]), reverse=True)
                        if (m.matched >= 2 or m.heading > 0) and m.weight >= tiers.RELATED_WEIGHT and m.weight >= 0.6 * best][:3]
+        if similar and all(m.chunk is not similar.chunk for m in matches):
+            strong = not by_words and similar.phrase >= tiers.PHRASE_STRONG + tiers.PHRASE_MARGIN
+            matches = [similar, *matches] if strong else [*matches, similar]
         if route and p.route_parent:
             table = tiers.Match(p.route_parent, 1.0, 1.0, 1.0)
             rest = [m for m in matches if m.chunk is not p.route_parent]
             matches = [table, *(rest if not facet.route.pure else [])]
-        if (not matches and p.domestic_rule and facet.scope != "trial" and tiers.asks_credentials(facet.text)
-                and "minor" not in tiers.terms(facet.text)):
-            # The document also states which credentials domestic journeys use today.
-            matches = [tiers.Match(p.domestic_rule, tiers.RELATED, tiers.RELATED, 0.0)]
         if facet.scope != "trial":  # a closed trial never ends the answer to another kind of question
             matches = [m for m in matches if self._active(m.chunk)]
         newer = self.newer_official(facet)
@@ -418,7 +460,7 @@ class Retriever:
         elif matches and not self._active(matches[0].chunk):
             # The best answer was bound to a window that is closed: only a lasting record that answers
             # the question by itself may replace it.
-            usable = [m for m in usable if m.coverage >= tiers.COVERED and m.score >= 0.85 * matches[0].score]
+            usable = [m for m in usable if m.coverage >= tiers.COVERED and tiers.rank_score(m) >= 0.85 * tiers.rank_score(matches[0])]
         if newer:
             facet.status = "superseded"
             kept = [m for m in usable[:2] if not any(tiers.contradicts(n["text"], m.chunk["text"]) for n in newer)]
@@ -434,9 +476,16 @@ class Retriever:
         picked = [lead]
         if lead.coverage < tiers.RELATED:
             picked = usable[:3]
+        if lead.chunk is p.route_parent and route and not facet.route.pure:
+            picked += usable[1:2]  # the question is about more than the list
         for m in usable[1:]:  # only near-equal answers are strictly necessary support
-            if len(picked) < 2 and m.coverage >= tiers.COVERED and m.score >= 0.85 * lead.score:
+            if len(picked) < 2 and (m.coverage >= tiers.COVERED or m.phrase >= tiers.PHRASE_RELATED) and (
+                    tiers.rank_score(m) >= 0.85 * tiers.rank_score(lead)):
                 picked.append(m)
+        # The record whose search phrases fit best is always part of the evidence.
+        if similar and all(m.chunk is not similar.chunk for m in picked) and len(picked) < 3 and not (route and facet.route.pure) and (
+                self._active(similar.chunk) or facet.historical):
+            picked.append(similar)
         # A word found only inside an answer is related evidence; the subject itself must match to be complete.
         if len(picked) < 2 and facet.scope == "trial":
             picked += [m for m in p.complement(facet, lead) if self._active(m.chunk) or facet.historical]
@@ -460,6 +509,20 @@ class Retriever:
         facet.status = "covered" if covered else "partial"
         facet.tiers = [PRIMARY]
         return [self._primary_hit(m, facet) for m in picked]
+
+    def domestic_credentials(self) -> RetrievedChunk | None:
+        """The one sentence of the primary document that states the domestic credential rule.
+
+        The record around it belongs to the trial and expires with it. This sentence does not: the domestic
+        rule was confirmed separately (see ``app.rag.credentials``). Nothing is reworded or added."""
+        record = self.primary.domestic_rule if self.primary else None
+        found = credentials.DOMESTIC_SENTENCE.search(record["text"]) if record else None
+        if record is None or found is None:
+            return None
+        hit = self._hit(record, 1.0)
+        return replace(hit, chunk_id=f"{hit.chunk_id}:domestic", text=found.group().strip(), question=None,
+                       section="Domestic journeys: supported credentials", time_sensitive=False,
+                       extra=hit.extra | {"effective_from": None, "expires_on": None, "historical": False})
 
     def window_open(self) -> bool:
         """Is the primary document's trial window open today (Indian date)?"""
@@ -488,7 +551,12 @@ class Retriever:
                 continue
             query = f"{facet.context} {facet.text}".strip()
             found = self.lower(query, 1 if partial else 2, facet=facet)
-            plan.hits[i].extend(found)
+            lead = facet.similar.get(plan.hits[i][0].chunk_id, 0.0) if plan.hits[i] else 0.0
+            if partial and found and facet.scope != "trial" and facet.similar.get(found[0].chunk_id, 0.0) >= max(
+                    tiers.PHRASE_STRONG, lead + tiers.PHRASE_MARGIN):
+                plan.hits[i] = [*found, *plan.hits[i]]  # a weak primary match never outranks a clearly better answer
+            else:
+                plan.hits[i].extend(found)
             if found:
                 facet.status = "covered"
         for i, facet in enumerate(plan.facets):
@@ -562,7 +630,19 @@ class Retriever:
         q_core = set(tokenize(normalize_query(query))) - {"digi", "yatra"}
         intent = query_intent(query)
         q_norm = normalize_query(query)
+        similar = facet.similar if facet and facet.similar else self._phrases.scores(query)
+        if intent == "airport_catalog" and not tiers.only_about_airport_coverage(query):
+            intent = None  # "which queue at the airport?" does not ask for the airport list
+        allowed = {c["chunk_id"]: similar.get(c["chunk_id"], 0.0) for c in self._chunks
+                   if tier_of(c) in tiers_allowed and not self._blocked(c, facet)}
+        best = max(allowed.values(), default=0.0)
+        if intent in BROAD_INTENTS and best >= tiers.PHRASE_STRONG and best >= tiers.PHRASE_MARGIN + max(
+                (v for cid, v in allowed.items() if self._relevance(intent, self._by_id[cid]["text"])), default=0.0):
+            intent = None  # the guessed intent does not include the passage that clearly matches best
 
+        # A precise intent rule (or a question about the official accounts) keeps its ranking. Elsewhere,
+        # search phrases help to choose the passages.
+        fuse = intent is None and not FOLLOW_Q.search(q_norm)
         # 1) keyword ranking over all approved chunks
         bm = self._bm25.scores(q_terms)
         # Absolute normalisation against the original (unexpanded) query terms.
@@ -579,8 +659,11 @@ class Retriever:
         # An approved FAQ that directly addresses a recognized intent gets a chance
         # even if colloquial wording missed both initial candidate lists.
         candidate_ids.update(c["chunk_id"] for c in self._chunks if self._relevance(intent, c["text"]))
+        if fuse:
+            candidate_ids.update(sorted(allowed, key=lambda cid: (allowed[cid], cid), reverse=True)[:10])
 
         scored: list[RetrievedChunk] = []
+        contact = "tag:contact" in tiers.question_tags(query)
         today = clock.india_today().isoformat()
         for cid in candidate_ids:
             i = self._positions.get(cid)
@@ -602,6 +685,8 @@ class Retriever:
             score = self.vector_weight * vs + (1 - self.vector_weight) * (0.5 * kw + 0.5 * coverage)
             relevance = self._relevance(intent, c["text"])
             score = min(1.0, score + 0.55 * relevance)
+            if contact and re.search(r"[\w.+-]+@[\w.-]+\.\w+", c["text"]):
+                score = min(1.0, score + 0.25)
             kind = c.get("source_kind")
             if kind == "social_post" and SENSITIVE_Q.search(q_norm):
                 score *= 0.8
@@ -647,13 +732,23 @@ class Retriever:
             assembled.append(hit)
         scored = assembled
 
+        # The passage that clearly fits the question's wording best is always among the first two. It leads
+        # only where the word match is weak and fits the wording far less; small differences change nothing.
+        top = max(allowed, key=lambda cid: (allowed[cid], cid), default=None)
+        at = next((i for i, r in enumerate(scored) if r.chunk_id == top), 0)
+        if fuse and at > 0 and best >= tiers.PHRASE_STRONG:
+            lead = scored[0]
+            leads = lead.score < tiers.WORDS_CONFIDENT and best >= allowed.get(lead.chunk_id, 0.0) + tiers.PHRASE_LEAD
+            best_hit = scored.pop(at)
+            scored.insert(0 if leads else 1, replace(best_hit, extra=best_hit.extra | {"best_phrase": True}))
+
         # 3) threshold, duplicate suppression, per-source cap
         selected: list[RetrievedChunk] = []
         seen_feats: list[set[str]] = []
         per_source: Counter = Counter()
         for r in scored:
-            if r.score < self.min_score:
-                break
+            if r.score < self.min_score and not (fuse and allowed.get(r.chunk_id, 0.0) >= tiers.PHRASE_MIN):
+                continue
             feats = set(features(r.text))
             dup = next((j for j, s in enumerate(seen_feats) if _jaccard(feats, s) > 0.6), None)
             if dup is not None:
@@ -670,6 +765,11 @@ class Retriever:
             per_source[r.source_file] += 1
             if len(selected) >= top_k:
                 break
+        if fuse:  # results stay ordered by score, also where a phrase match ranks first
+            floor = 0.0
+            for j in range(len(selected) - 1, -1, -1):
+                floor = max(floor, selected[j].score)
+                selected[j] = replace(selected[j], score=floor)
         return selected
 
     def retry_search(self, query: str, top_k: int = 5, *, facet: tiers.Facet | None = None) -> list[RetrievedChunk]:

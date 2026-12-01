@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
+from app.rag.credentials import CredentialQuestion
 from app.rag.retriever import RetrievedChunk, Retriever
 from app.rag.routes import AIRLINES, AIRPORTS, Route, RouteVerdict
 from app.rag.tiers import Facet
@@ -83,6 +84,10 @@ def _verdict(v: RouteVerdict, facet: Facet, locale: str, past: bool) -> tuple[st
         r = v.rows[0]
         return (no + (f"{_airline(r.airline, locale)} {r.label} दस्तावेज़ की सूची में केवल इस रूट के लिए है:" if hi else
                       f"{_airline(r.airline, locale)} {r.label} is listed only for this route, which differs from the one you gave:")), v.rows
+    if v.kind == "details" and v.rows and not v.flight:
+        return (("यह आपकी उड़ान पर निर्भर है। जाँचने के लिए उड़ान संख्या और गंतव्य बताएँ। पीएनआर या पासपोर्ट नंबर साझा न करें। सूची में ये शामिल हैं:" if hi else
+                 "It depends on your exact flight. Tell me the flight number and destination so I can check, but don't share your "
+                 "PNR or passport number. The documented list covers only:"), v.rows)
     if v.kind == "details":
         if v.rows:  # an airline listed for every flight, but only from certain airports
             return ((f"यह प्रस्थान हवाई अड्डे पर निर्भर है। {subject} के लिए दस्तावेज़ की सूची में केवल ये शामिल हैं:" if hi else
@@ -158,3 +163,93 @@ def route_answer(r: Retriever, facet: Facet, locale: str, *, active: bool) -> tu
     elif not active:
         parts.append(ended_note(p.ends, locale))
     return "\n\n".join(parts), [] if asks_details else sources
+
+
+def credential_answer(r: Retriever, questions: list[CredentialQuestion], locale: str) -> tuple[str, list[RetrievedChunk]] | None:
+    """Fixed, cited answer to questions that only ask which credential is accepted. No model is involved, so
+    every provider gives the same domestic and international rules. None if a needed rule is not documented."""
+    hi, p, rule = locale == "hi", r.primary, r.domestic_credentials()
+    if p is None or rule is None or not questions or not all(q.pure for q in questions):
+        return None
+    trial, who = p.trial_credential_rule, p.find("indian citizen", "chip-enabled epassport", "credential")
+    physical = p.find("physical epassport", "mandatory")
+    if any(q.kind != "domestic" or q.subject == "epassport" for q in questions) and not (trial and who and physical and p.starts and p.ends):
+        return None
+    sources: list[RetrievedChunk] = []
+
+    def cite(hit: RetrievedChunk) -> str:
+        if hit.chunk_id not in {s.chunk_id for s in sources}:
+            sources.append(hit)
+        return f"[{[s.chunk_id for s in sources].index(hit.chunk_id) + 1}]"
+
+    parts: list[str] = []
+
+    def add(english: str, hindi: str) -> None:
+        text = hindi if hi else english
+        if text not in parts:
+            parts.append(text)
+
+    open_ = r.window_open()
+    for q in questions:
+        if q.kind != "international":
+            n = cite(rule)
+            if q.subject == "epassport" and p.domestic_rule is not None:
+                m = cite(r.record_hit(p.domestic_rule))
+                if open_:
+                    add(f"No. During the trial, the ePassport credential is only for eligible international journeys {m}.",
+                        f"नहीं। ट्रायल के दौरान ई-पासपोर्ट क्रेडेंशियल केवल पात्र अंतरराष्ट्रीय यात्राओं के लिए है {m}।")
+                else:
+                    add(f"{ended_note(p.ends, locale)} During the trial, the ePassport credential was only for eligible "
+                        f"international journeys {m}.",
+                        f"{ended_note(p.ends, locale)} ट्रायल के दौरान ई-पासपोर्ट क्रेडेंशियल केवल पात्र अंतरराष्ट्रीय यात्राओं के लिए था {m}।")
+            elif q.subject == "aadhaar" and q.missing:
+                add("Yes, for domestic journeys you can use a supported Driving Licence credential instead of Aadhaar. "
+                    "You still need to complete the app's registration and verification steps.",
+                    "हाँ, घरेलू यात्रा के लिए आधार की जगह समर्थित ड्राइविंग लाइसेंस क्रेडेंशियल इस्तेमाल कर सकते हैं। "
+                    "ऐप में पंजीकरण और सत्यापन के चरण पूरे करने होंगे।")
+            elif q.subject == "aadhaar":
+                add("Aadhaar is supported for domestic journeys, but it isn't the only option.",
+                    "घरेलू यात्रा के लिए आधार मान्य है, लेकिन यह अकेला विकल्प नहीं है।")
+            elif q.subject == "licence" and q.missing:
+                add("For domestic journeys, you can use Aadhaar instead of a Driving Licence.",
+                    "घरेलू यात्रा के लिए ड्राइविंग लाइसेंस की जगह आधार इस्तेमाल कर सकते हैं।")
+            elif q.subject == "licence" and not q.details:
+                add("Yes, Driving Licence is accepted for domestic journeys. You still need to complete the app's "
+                    "registration and verification steps.",
+                    "हाँ, घरेलू यात्रा के लिए ड्राइविंग लाइसेंस मान्य है। ऐप में पंजीकरण और सत्यापन के चरण पूरे करने होंगे।")
+            elif q.subject == "other":
+                add("I don't have verified information that this ID is accepted.",
+                    "यह पहचान पत्र मान्य है या नहीं, इसकी सत्यापित जानकारी मेरे पास नहीं है।")
+            add(f"Supported credentials for domestic journeys: Aadhaar and Driving Licence {n}.",
+                f"घरेलू यात्रा के लिए समर्थित क्रेडेंशियल: आधार और ड्राइविंग लाइसेंस {n}।")
+            if q.details:
+                add("I don't have verified information about which types or formats of licence are accepted. Check in the Digi Yatra app.",
+                    "किस प्रकार या प्रारूप का लाइसेंस मान्य है, इसकी सत्यापित जानकारी मेरे पास नहीं है। डिजी यात्रा ऐप में जाँचें।")
+        if q.kind == "domestic":
+            continue
+        assert trial and who and physical and p.starts and p.ends
+        if not open_:
+            t, w = cite(r.record_hit(trial)), cite(r.record_hit(who))
+            add(f"International trial: {ended_note(p.ends, locale)}", f"अंतरराष्ट्रीय ट्रायल: {ended_note(p.ends, locale)}")
+            add(f"During the trial, passengers needed a chip-enabled Indian ePassport and an ePassport credential {w}. "
+                f"Aadhaar and Driving Licence credentials were not used {t}.",
+                f"ट्रायल के दौरान भारतीय यात्री के पास चिप वाला ई-पासपोर्ट और ई-पासपोर्ट क्रेडेंशियल होना ज़रूरी था {w}। "
+                f"आधार और ड्राइविंग लाइसेंस क्रेडेंशियल इस्तेमाल नहीं होते थे {t}।")
+            continue
+        if q.kind == "international":
+            if q.subject == "epassport" and q.missing:
+                add("Without a chip-enabled ePassport, you can't join the international trial. You can still travel using the regular process.",
+                    "चिप वाले ई-पासपोर्ट के बिना अंतरराष्ट्रीय ट्रायल में शामिल नहीं हो सकते। सामान्य प्रक्रिया से यात्रा कर सकते हैं।")
+            elif q.subject in ("aadhaar", "licence") and not q.missing:
+                add("No, not for the international trial.", "नहीं, अंतरराष्ट्रीय ट्रायल के लिए नहीं।")
+        t, w = cite(r.record_hit(trial)), cite(r.record_hit(who))
+        add(f"The international trial needs a valid chip-enabled Indian ePassport and an ePassport credential created in the app {w}. "
+            f"Aadhaar and Driving Licence credentials can't replace it {t}.",
+            f"अंतरराष्ट्रीय ट्रायल के लिए वैध चिप वाला भारतीय ई-पासपोर्ट और ऐप में बना ई-पासपोर्ट क्रेडेंशियल ज़रूरी है {w}। "
+            f"आधार या ड्राइविंग लाइसेंस क्रेडेंशियल इसकी जगह नहीं ले सकते {t}।")
+        add(f"The trial runs from {day(p.starts, 'en')} to {day(p.ends, 'en')}. The other passenger, airline, route and airport "
+            f"conditions also apply. Carry your physical passport {cite(r.record_hit(physical))} and complete the usual "
+            "airline, security and immigration checks.",
+            f"ट्रायल {day(p.starts, 'hi')} से {day(p.ends, 'hi')} तक है। यात्री, एयरलाइन, रूट और हवाई अड्डे की दूसरी शर्तें भी लागू हैं। "
+            f"अपना भौतिक पासपोर्ट साथ रखें {cite(r.record_hit(physical))} और एयरलाइन, सुरक्षा व इमिग्रेशन की सामान्य जाँच पूरी करें।")
+    return "\n\n".join(parts), sources

@@ -394,7 +394,18 @@ def test_questions_are_split_only_at_real_question_boundaries():
         "How do I create an ePassport credential", "where can I download the app?"]
     assert len(split_facets("Are Delhi and Mumbai included?")) == 1
     assert split_facets("I have an ePassport. Can I join?") == ["I have an ePassport. Can I join?"]
-    assert len(split_facets("What is NFC? What is consent? What is a selfie? What is DigiLocker?")) == 3
+    assert len(split_facets("What is NFC? What is consent? What is a selfie? What is DigiLocker?")) == 4
+    # A statement about the passenger is not a new question …
+    assert len(split_facets("My uncle is retired and has an old tablet. Can we set it up?")) == 1
+    # … but "has …" and "was …" with a subject are.
+    assert len(split_facets("Is NFC needed, has any extension been confirmed, and can I change the language?")) == 3
+
+
+def test_parts_beyond_the_limit_are_reported_never_silently_dropped(build):
+    r, q = build(), " ".join(f"What is {x}?" for x in ("NFC", "consent", "a selfie", "DigiLocker", "a boarding pass", "a lane", "OTP"))
+    plan = r.plan(q)
+    assert len(plan.facets) == 5 and plan.unanswered == 2
+    assert r.plan("What is NFC?").unanswered == 0
 
 
 def test_follow_ups_use_only_the_users_own_questions():

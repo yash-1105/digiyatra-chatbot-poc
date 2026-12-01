@@ -134,7 +134,7 @@ def latency(values: list[float]) -> dict:
 class Bench:
     def __init__(self, args) -> None:
         self.args, self.tmp = args, Path(tempfile.mkdtemp(prefix="perf-", dir=PROJECT / ".cache"))
-        self.configs = {"A": (args.baseline.resolve(), False), "B": (BACKEND, False), "C": (BACKEND, True)}
+        self.configs = {"A": (args.baseline.resolve(), args.baseline_primary), "B": (BACKEND, False), "C": (BACKEND, True)}
         self.cases = workload()
         self.databases: list[str] = []
 
@@ -339,6 +339,8 @@ class Bench:
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument("--baseline-primary", action="store_true",
+                   help="A = the baseline code with the approved corpus too (compares two versions of the tiered code)")
     p.add_argument("--pg", required=True)
     p.add_argument("--out", type=Path)
     p.add_argument("--repeats", type=int, default=3)

@@ -18,6 +18,7 @@ figures, unrelated attributions and off-evidence claims, and errs on keeping par
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from app.rag.embeddings import tokenize
@@ -192,7 +193,8 @@ def _polarity_ok(sentence: str, evidence: str, *, verified_current=False) -> boo
 
 def ground_answer(text: str, marker_to_hit: dict[int, int], evidence: list[str],
                   *, verified_current: frozenset[int] = frozenset(),
-                  historical: frozenset[int] = frozenset()) -> GroundingResult:
+                  historical: frozenset[int] = frozenset(),
+                  reject: Callable[[str], bool] | None = None) -> GroundingResult:
     """`text` uses [n] markers; marker_to_hit maps n -> 0-based evidence index. Returns re-numbered text."""
     base_tokens = [evidence_tokens(e) for e in evidence]
     direct = {i: m for i in verified_current if (m := _YES_NO.match(evidence[i]))}
@@ -215,6 +217,10 @@ def ground_answer(text: str, marker_to_hit: dict[int, int], evidence: list[str],
             continue
         words = _content(body)
         factual = len(words) >= MIN_FACTUAL_TOKENS and not _ADVISORY.match(body) and not _DECLINE.match(body)
+        if reject is not None and reject(body):
+            res.dropped += 1
+            res.details.append("dropped sentence that contradicts a confirmed policy")
+            continue
         # "Q: Can X do Y? A: No." states the question's content with that polarity. It supports a claim only
         # when the claim agrees with the direct Yes/No.
         negative = bool(_NEGATED.search(concepts(body).lower().replace("’", "'")))

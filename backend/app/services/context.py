@@ -47,7 +47,8 @@ def optimized_context(hits, query, budget, top_k, conflict_guidance):
     seen = set()
     while pending:
         if selected:
-            pending.sort(key=lambda h: (len(uncovered & coverage[h.chunk_id]), h.score), reverse=True)
+            # The passage that fits the question's wording best may share few exact words with it.
+            pending.sort(key=lambda h: (bool(h.extra.get("best_phrase")), len(uncovered & coverage[h.chunk_id]), h.score), reverse=True)
         lead = pending.pop(0)
         group = [lead]
         conflicts = set(lead.conflict_ids)

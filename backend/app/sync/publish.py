@@ -31,7 +31,7 @@ from app.sync import retention
 log = logging.getLogger(__name__)
 
 OFFICIAL_PREFIX = "official:"
-INDEX_SCHEMA = "2026-12-01-source-tiers-v4"
+INDEX_SCHEMA = "2026-12-01-search-phrases-v5"
 SERVABLE = "verified"
 PRUNE_GRACE_S = 60
 TIME_SENSITIVE_TOPICS = {"international_trial", "airport_coverage", "announcements", "policy"}
@@ -133,6 +133,7 @@ def build_index(settings, index_dir: Path, base_chunks: list[dict], corpus: dict
     index = KnowledgeIndex(index_dir, settings.index_table)
     index.build(chunks, LexicalEmbedder(), extra_meta={
         "embedder_reason": "lexical (official publication build)", "corpus_sha256": corpus["corpus_sha256"],
+        "phrases_sha256": corpus.get("phrases_sha256"),
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
         "official_records": len(records), "base_chunk_count": len(base_chunks),
