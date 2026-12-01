@@ -1,5 +1,9 @@
 # Task 4: primary FAQ, three-tier retrieval and final validation
 
+> **Final release (2026-12-02): application code `3c5747c`.** Read `HYBRID_RETRIEVAL_BENCHMARK_REPORT.md` first. It covers the selected architecture, curated knowledge, release settings, final development results and the problems found. **§12 below is the current MacBook file list.** Sections 1 to 11 and 13 to 14 are the earlier record (code `a44615d` and before). Where they differ, the benchmark report and §12 win. In particular, adaptive selection replaces the three-passage limit.
+>
+> **Correction to earlier test results:** the shared test corpus then had no search phrases or review decisions. Many of the earlier "all tests pass" counts (1,330 and before) therefore didn't cover the real release configuration. The benchmark report §9 lists the problems this hid. They are now fixed and tested in that configuration.
+
 Verified 2026-12-01 on `feature/priority-knowledge-retrieval`, based on `main` at `a81332e`. Application code: **`a44615d`** (this report is in a later, documentation-only commit). **Nothing was merged, deployed or enabled.** This report contains no FAQ text, route rows, test questions, search phrases or secrets.
 
 Sections 4 to 8 describe the earlier review (code `989f9c5`). **Section 14 has the final accuracy review and replaces earlier results where they differ.**
@@ -252,6 +256,7 @@ Hostinger root: `/home/claudeuser/Yash/digiyatra-latest/`. Use the **same relati
 | `knowledge/approval_manifest.json` (approved) | `19527e6e30bab54b1239a15f0571ee97cf11aec9628a6149c359c197b2ff32b5` | **Replace**. Don't run `approve-source` again |
 | `knowledge/evaluation/primary_faq_cases.json` | `8b25ffe1eedda059c69a735044635eed08a7ca8d7cc217de9abb162614304b87` | **Add**. Needed for the private FAQ tests |
 | **`knowledge/deploy/phrases.json`** (private search phrases) | `318baa094a62d363292184b3acf34b89903a26c5f1ce782bf51a9e6ca04f48b1` | **Add. Required.** `reindex` keeps this file but **doesn't create it**. Without it the app still runs but finds fewer answers, so the packaging script stops |
+| **`knowledge/deploy/eligibility.json`** (private review decisions) | `cc7b71bb093c652e0b032e70b80616f7b0d1ce85995f2f075133cc541cee999c` | **Add. Required.** `reindex` keeps this file but **doesn't create it**. Without it, outdated original claims could return. The packaging script stops without it, but **the app itself doesn't** |
 | The other 37 `knowledge/raw/` files | Unchanged | Keep. Copy any that are missing |
 | *Optional:* `knowledge/evaluation/holdout_a.json` | `a3f5dadd36307036d81dbea86751cee83a8101a4e55169ed617cf6808c0af42b` | Add all optional files only to rerun the holdout diagnostics |
 | *Optional:* `knowledge/evaluation/holdout_b.json` | `69a6f3da796546fabe5e86030e5602dbb9d5e0aa4812d8547a74bcf8f00616e7` | Add |
@@ -263,14 +268,14 @@ Hostinger root: `/home/claudeuser/Yash/digiyatra-latest/`. Use the **same relati
 | *Optional:* `.cache/holdout-d/tier2_fixtures.json` | `553d1427afde5731d221686cccdd5e327416a674214c4cf6c7d31063cf2aad83` | Add |
 | *Optional:* `.cache/holdout/tier2_fixtures.json` | `4210a60e72381907f0da99c6c0caac93212b72b2f1cc16f49ba89f2d46f05f9d` | Add |
 
-**Regenerate; don't transfer:** `knowledge/deploy/chunks.jsonl` and `corpus.json` (but **do transfer `phrases.json`**), `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` and `frontend/.next/`. `chunks.jsonl` must hash to `c66686c9…`. The hash of `corpus.json` changes on every run because it contains a timestamp, so compare the `corpus_sha256` inside it. Only the holdout regression files on Hostinger are kept for reference. Sets A and B can't be rerun with the frozen command, because the scorer file changed after their freeze (§4).
+**Regenerate; don't transfer:** `knowledge/deploy/chunks.jsonl` and `corpus.json` (but **do transfer `phrases.json` and `eligibility.json`**), `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` and `frontend/.next/`. `chunks.jsonl` must hash to `c66686c9…`. The hash of `corpus.json` changes on every run because it contains a timestamp, so compare the `corpus_sha256` inside it. Only the holdout regression files on Hostinger are kept for reference. Sets A and B can't be rerun with the frozen command, because the scorer file changed after their freeze (§4).
 
 ```bash
 # In the checkout of this branch, after the private transfer:
-chmod 700 knowledge knowledge/raw knowledge/evaluation
-chmod 600 knowledge/approval_manifest.json knowledge/raw/* knowledge/evaluation/* knowledge/deploy/phrases.json
+chmod 700 knowledge knowledge/raw knowledge/evaluation knowledge/deploy
+chmod 600 knowledge/approval_manifest.json knowledge/raw/* knowledge/evaluation/*.json knowledge/deploy/phrases.json knowledge/deploy/eligibility.json
 shasum -a 256 knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md knowledge/approval_manifest.json \
-  knowledge/evaluation/*.json knowledge/deploy/phrases.json
+  knowledge/evaluation/*.json knowledge/deploy/phrases.json knowledge/deploy/eligibility.json
 cd backend
 EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli reindex      # corpus + curated files + local index
 shasum -a 256 ../knowledge/deploy/chunks.jsonl                      # must start c66686c9b72f
@@ -280,7 +285,7 @@ cd .. && scripts/make_railway_context.sh && scripts/make_railway_context.sh --jo
 cd frontend && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
-Both inventories must show the release commit, `backend_worktree_clean: true`, **176 chunks** (`{"1": 57, "3": 119}`), `c66686c9…`, `phrases_sha256` `7956026c5d39…` (the phrase contents; the table above has the file hash) and an empty `withheld_pending_approval`. **Stop if anything differs.** Never edit `knowledge/deploy` by hand.
+Both inventories must show the release commit, `backend_worktree_clean: true`, **176 chunks** (`{"1": 57, "3": 119}`), `c66686c9…`, `phrases_sha256` `7956026c5d39…` (the phrase contents; the table above has the file hash), `eligibility_sha256` `a784dcb04baf…` (the decisions only; the table above has the file hash) and an empty `withheld_pending_approval`. **Stop if anything differs.** Never edit `knowledge/deploy` by hand.
 
 ## 13. Private deployment packages
 

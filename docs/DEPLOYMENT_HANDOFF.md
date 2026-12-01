@@ -125,7 +125,7 @@ digiyatra-chatbot-poc/
 | `LOG_LEVEL` | `INFO` | `DEBUG` only temporarily, to verify proxy hops. |
 | `LOG_CHAT_CONTENT` | `false` | **Never** true in production. |
 
-Other tunables (defaults are fine): `SARVAM_TIMEOUT_S=35`, `SARVAM_MAX_RETRIES=2`, `SARVAM_MAX_TOKENS=1200`, `RETRIEVAL_TOP_K=5`, `RETRIEVAL_MIN_SCORE=0.15`, `MAX_REQUEST_BYTES=16384`, `ADMIN_LOGIN_MAX_FAILURES=5`, `ADMIN_LOGIN_WINDOW_MINUTES=15`.
+Other tunables (defaults are fine): `SARVAM_TIMEOUT_S=35`, `SARVAM_MAX_RETRIES=2`, `SARVAM_MAX_TOKENS=1200`, `EVIDENCE_SELECTION=adaptive` (`fixed` goes back to the earlier selection), `EVIDENCE_MAX_PASSAGES=6`, `RETRIEVAL_TOP_K=5`, `RETRIEVAL_MIN_SCORE=0.15`, `MAX_REQUEST_BYTES=16384`, `ADMIN_LOGIN_MAX_FAILURES=5`, `ADMIN_LOGIN_WINDOW_MINUTES=15`.
 
 ### Frontend (Vercel project variables; template: `frontend/.env.example`)
 
@@ -216,7 +216,7 @@ The Hostinger dev database's admin account is **not** transferred, so production
 | Inspect retrieval / show index metadata | `python -m app.cli query "…"` / `stats` | |
 
 **Persistence strategy (Railway disks are ephemeral).** The index is a *derived artefact*:
-- The image bundles `knowledge/deploy/chunks.jsonl`, whose SHA-256 is recorded in `corpus.json`. It also bundles `phrases.json` (private search phrases with their own checksum). `reindex` does not create that file, and packaging stops without it. `ensure-index` rebuilds LanceDB deterministically from it in about 2 seconds (lexical embeddings, no network), so redeploys and restarts can never silently lose the index.
+- The image bundles `knowledge/deploy/chunks.jsonl`, whose SHA-256 is recorded in `corpus.json`. It also bundles `phrases.json` (private search phrases with their own checksum). It also bundles `eligibility.json`, the private review decisions that keep outdated original claims out of current answers. `reindex` creates neither file, and packaging stops if either one is missing. `ensure-index` rebuilds LanceDB deterministically from it in about 2 seconds (lexical embeddings, no network), so redeploys and restarts can never silently lose the index.
 - The verified sequence was:
   1. a fresh container built the index;
   2. a restart reported "Index OK (no rebuild)";

@@ -1,37 +1,89 @@
 # Final integration and deployment readiness (Tasks 1–4)
 
-Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). Task 4 was verified on 2026-12-01 on `feature/priority-knowledge-retrieval` (§0). **Task 4 hasn't been merged. Nothing was deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
+Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). The final release (§0) was verified on 2026-12-02 on `feature/priority-knowledge-retrieval`. **It hasn't been merged. Nothing was deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
 
-## 0. Task 4: approved FAQ, source priority and final validation (2026-12-01)
+## 0. Final release: what will be deployed (2026-12-02)
 
-Full results, limits and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md` (the final review is in its §14). **Application code: `a44615d`.**
+Full results and limits: `HYBRID_RETRIEVAL_BENCHMARK_REPORT.md`. MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md` §12. **Application code: `3c5747c`.** Use the release commit shown in the package inventories.
 
-> **Not ready for an unsupervised customer launch.** On 184 new questions, scored once, the frozen code got **120 right (65.2%; target 90%)**, FAQ **24/36 (66.7%; target 95%)**, with **2 critical flight cases (target 0)**. The previous push got 100/184 (54.3%) with 3. One critical case was a real bug that could call some domestic trips eligible. It is fixed and broadly tested, but has no new independent score. The reply in the other case was correct, but it still counts.
+> **The code is ready for a controlled merge, but not for an unsupervised customer launch.** The last **independent** score was **65.2%** (120/184), on code `a44615d` before its flight fix. It missed all targets. The release code is better on the development sets, **but has no independent score**. Real model answers are untested.
 
-- **FAQ approved for customer-facing use:** this exact file only. Recorded approver: *Issuing office (approval confirmed by project owner)*. Nothing else was approved. Content-owner sign-off of the **original** corpus is still **pending**.
-- **Expected corpus: 176 chunks** (119 original + 57 primary) from **27 documents**, with `corpus_sha256` `c66686c9b72f…`. Both package inventories must show this, `chunks_by_tier` `{"1": 57, "3": 119}`, the release commit, `backend_worktree_clean: true` and an **empty** `withheld_pending_approval`. Any other result means **stop**. Below, "the expected corpus" means this one. **Before this release**, production serves the 119-chunk corpus (`adff17c04192…`).
-- **Source order for each part of a question:** 1) the approved trial FAQ, 2) verified and published official records, 3) the original corpus. Newer verified official information replaces only the claims it covers. Replaced legacy text is never used as current fact.
-- **From 1 January 2027 (Indian date),** trial answers say that the trial has ended, unless newer verified official information applies. No deployment is needed on the day.
-- **Migration `0008_evidence_tiers`** adds one nullable analytics column. **Any older image needs the §8 stamp before it can start.**
-- **Unchanged:** provider settings, sync schedules, production flags, caches (still off) and YouTube (still off).
-
-- **Driving Licence: resolved, no longer a blocker.** On 2026-12-01, the project owner confirmed that Driving Licence is accepted for domestic registration and travel, after checking with the office and independently online. Domestic journeys use Aadhaar **or** Driving Licence, and this rule doesn't end with the trial. The international trial needs an Indian ePassport credential. This doesn't approve any other document.
-- **`knowledge/deploy/phrases.json` is a required private file** (`phrases_sha256` `7956026c5d39…`). `reindex` doesn't create it, so transfer it privately. The packaging script stops without it, and both package inventories must show this hash. The phrases only help to find passages and never reach a model or a customer. The corpus and manifest are unchanged.
-
-| Task 4 check | Result |
+| Item | Release value |
 |---|---|
-| **Independent set D: 184 questions, one run** | **120/184 (65.2%)**; targets missed. Previous push, same questions: 100/184 |
-| Domestic trips wrongly "listed" in 11,830 new test questions | Previous push and frozen code **2,380** → **0** after the fix |
-| Driving Licence policy: 12 questions × 3 languages × 3 mocked providers | **108/108** |
-| Backend, offline / PostgreSQL 16.2 | **1,330 passed** / **347 passed**, 0 failures |
-| Larger evaluation, **mocked**: strict / standard | **825/828** / 822/828, 0 critical failures |
-| Retrieval P50 / P95 / P99, same benchmark run (frozen code, before the flight fix) | Previous push 4.2 / 46 / 55 ms → **7.0 / 62 / 90 ms** |
-| Average complete request (estimated tokens) | **+1.8%** against the previous push; no saving |
-| 1–50 simultaneous users, locally, mocked models | 17–21 requests/s, 0 failures |
-| Browser tests, **mocked** / migration drill | 27/27 / 16/16 |
-| Live model answers, Docker build | **Not tested** |
+| **Search** | Lexical (words and search phrases), with adaptive evidence selection. **No embedding model, weights or extra packages.** No extra model calls, service or database |
+| **Physical corpus** | **176 passages** (57 FAQ + 119 original) from 27 documents; `corpus_sha256` `c66686c9b72f…` |
+| **Eligible for current answers** | **169** (57 FAQ + 112 original). Date rules still apply. 4 passages are excluded and 3 are kept only for questions about the past. 4 of the 169 have one exact claim withheld. **19 eligible passages still need a content-owner decision and aren't approved as confirmed** |
+| **Approved FAQ** | This exact file only (`100dae9d…`). Recorded approver: *Issuing office (approval confirmed by project owner)* |
+| **Private layers** | `phrases_sha256` `7956026c5d39…` and `eligibility_sha256` `a784dcb04baf…` |
+| **Database** | Migration `0008_evidence_tiers`; nothing newer |
+| **Driving Licence** | Resolved by the project owner on 2026-12-01: domestic journeys accept Aadhaar **or** Driving Licence, and the trial needs an Indian ePassport credential. This approves no other document |
 
-**Remaining blockers:** retrieval accuracy below target. Live tests of all three models, including the e-gate question, credential questions, unclear flight wording (which goes to the model) and new questions from outside the project, with a passing score agreed in advance. Content-owner sign-off of the **original** corpus. A check for automatic deployments before any merge. The Docker build, and Railway and Vercel settings. The migration 0008 rollback stamp (§8). Review of official records, and the trial's end on 31 December 2026. YouTube compliance.
+**Package check. Stop if anything differs.** Both inventories must show:
+- the release commit and `backend_worktree_clean: true`
+- 176 chunks, 27 documents, `chunks_by_tier` `{"1": 57, "3": 119}` and `c66686c9b72f…`
+- **both private layer hashes** above, and an empty `withheld_pending_approval`
+
+Below, "the expected corpus" means these values. After deployment, health must report **176** chunks, because that is the physical corpus. Before this release, production serves 119 (`adff17c04192…`).
+
+**Required private files:** the approved FAQ, approved manifest, `phrases.json`, `eligibility.json` and the other 37 original files. Running the private FAQ tests also needs `primary_faq_cases.json`. `reindex` doesn't create the two private layers, and the packaging script stops if either is missing. **The app itself would still start without them** (with lower accuracy or outdated claims), so never skip the package check.
+
+### Settings
+
+| Setting | Release value | Notes |
+|---|---|---|
+| `EVIDENCE_SELECTION` | `adaptive` (default) | **Rollback:** set `fixed` and restart. This keeps the safety fixes and curated knowledge |
+| `EVIDENCE_MAX_PASSAGES` / `CONTEXT_TOP_K` | `6` / `3` (defaults) | `CONTEXT_TOP_K` is used only when the selection is `fixed` |
+| `RAG_CONTEXT_OPTIMIZATION_ENABLED` | `false` (default) | **Check Railway's actual value before release.** Every test used `false` |
+| `EMBEDDING_PROVIDER` | Don't change | No embedding model is needed. All tests used `lexical`, so confirm the production value |
+| `OFFICIAL_KNOWLEDGE_SERVING_ENABLED`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED`, `FAQ_CACHE_ENABLED` | `false` | For the first deployment (§7) |
+| `OFFICIAL_SOURCE_LOOKUP_ENABLED` | `false` | Sync service only, until it is approved (§5 and §7) |
+| `KNOWLEDGE_ENRICHMENT_ENABLED`, `CONVERSATIONAL_ANSWERS_ENABLED` | **Don't change** | Record the current values. The code defaults are `false`, but the main tests used `true`. Reviewed supplements, including the 39-airport count, are served only when enrichment is on |
+| `YOUTUBE_API_KEY` | **Not set** | YouTube stays off (§3) |
+
+Model providers, model IDs, token budgets and analytics didn't change.
+
+### Final checks (release code)
+
+| Check | Result |
+|---|---|
+| Development sets: A–C / D | **204/216 / 148/184**. These are development results, **not accuracy** |
+| Critical flags on those sets | 2, both from before this work, and no new ones. In one, the reply is correct. In the other, the expected answer is disputed |
+| Domestic routes wrongly "listed" (11,830 cases) / flight and expiry checks | **0** / all pass |
+| Outdated evidence on the development sets | **0** (the full corpus had 9 + 6 questions) |
+| Wider evaluation, **mocked**: strict / standard | **825/828** / 816/828, 0 critical failures. Nine of the 12 standard-mode failures are e-gate, caused by an unusable mock reply; e-gate passes in strict mode |
+| Backend, offline, **in the release configuration** | **1,424 passed**, 0 failed, 7 skipped (PostgreSQL only), 15 live tests deselected |
+| PostgreSQL 16.2 / rollback drill | **347 passed** / 16 of 16 |
+| Browser tests, **mocked** | 27/27, 0 outbound attempts |
+| Ruff; frontend typecheck, lint and build | Pass |
+| Retrieval P50 / P95 / P99, same run (models mocked) | Previous push 6.1 / 46.4 / 52.4 ms → **6.3 / 48.2 / 57.4 ms** |
+| Extra memory / complete requests (estimated tokens) | **About 5 MB** (about $0.05 a month) / unchanged on average. Full responses were 16 ms slower at P95 (benchmark report §10) |
+| Live model answers, Docker build, any Railway or Vercel setting | **Not tested** |
+
+### Release blockers
+
+**Before merging into `main`:** confirm that neither Railway nor Vercel deploys `main` automatically (§6).
+
+**Before deploying to production**
+1. Take a production PostgreSQL backup and confirm that it exists (§7 step 0).
+2. Check Railway's hard limit and current usage. **At the hard limit, Railway takes all workloads offline.** Also check `RAG_CONTEXT_OPTIMIZATION_ENABLED` and the other settings above.
+3. The first real Docker build happens during deployment.
+4. Keep access to the new release's environment. **Any older backend image needs the migration 0008 stamp before it can start** (§8). Older code ignores `eligibility.json`, so outdated claims could return.
+5. The owner must approve each step.
+
+**Before customers use it without supervision**
+1. **Independent human-written questions** must meet the targets: at least 90% overall, at least 95% on the FAQ, and zero critical errors, false flight confirmations or expired-trial availability claims. The private pack is in `knowledge/evaluation/independent_template/`.
+2. **Live tests of all three models** in English, Hindi and Hinglish, with spending limits and a pass mark agreed first. Include the e-gate question, credentials, unclear flight wording (which goes to the model) and unanswerable questions.
+3. **Content-owner sign-off** of the original corpus, including a decision on the 19 passages in the private legacy review.
+
+**Dates and other limits**
+- **Trial end, 31 December 2026:** from 1 January 2027, trial answers say that it has ended, unless newer verified information applies. No deployment is needed that day. Publish a verified record if the trial is extended.
+- **Railway's config-file cutoff, 1 January 2027:** complete §4 first.
+- **Official records:** none have had a human review for production. **Don't publish an airport count until `9d0f000` and `5943b08` are both live.**
+- **YouTube** stays off until its compliance questions are resolved (§3). Production sync isn't enabled (§5).
+
+### Earlier validation (code `a44615d` and before)
+
+`PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md` keeps the earlier results and the correction to them.
 
 ## 1. Defects found and fixed in this review (Tasks 1–3)
 
@@ -229,7 +281,7 @@ git fetch origin && git switch main && git pull --ff-only
 git merge --ff-only origin/feature/priority-knowledge-retrieval
 git push --dry-run origin main && git push origin main
 ```
-On the MacBook, update the checkout the same way, add the private files listed in the Task 4 report (§12), including the **approved manifest**, and set up `backend/.venv`. Don't run `approve-source` again. Then run `reindex` and the tests, build both contexts, and check both inventories against §0.
+On the MacBook, update the checkout the same way, add the private files listed in the Task 4 report (§12), including the **approved manifest, `phrases.json` and `eligibility.json`**, and set up `backend/.venv`. Don't run `approve-source` again. Then run `reindex` and the tests, build both contexts, and check both inventories against §0.
 
 **2. Deploy the backend** with `OFFICIAL_KNOWLEDGE_SERVING_ENABLED=false`, `KNOWLEDGE_AUTO_PUBLISH_ENABLED=false` and `FAQ_CACHE_ENABLED=false`. Leave other variables alone.
 ```bash
