@@ -45,6 +45,59 @@ def ids(hits):
     return {h.extra.get("record_id") for h in hits}
 
 
+@pytest.mark.parametrize(("question", "previous", "mode"), [
+    ("अंतरराष्ट्रीय ट्रायल में ई-गेट पर मुझे क्या करना होगा?", None, "steps"),
+    ("What should I do if the e-gate does not recognise my face during the international trial?", None, "failure"),
+    ("International trial mein e-gate kaise use karun?", None, "steps"),
+    ("ट्रायल में ई-गेट मेरा चेहरा पहचान नहीं रहा, क्या करूँ?", None, "failure"),
+    ("What if it fails?", "How do I use an e-gate for the international trial?", "failure"),
+    ("E-gate steps?", "Can I use the international trial?", "steps"),
+    ("Domestic e-gate kaise use karun?", "Can I use the international trial?", ""),
+    ("Who is eligible to use an e-gate in the international trial?", None, ""),
+    ("My selfie failed during ePassport registration for the trial. What now?", None, ""),
+])
+def test_trial_gate_questions_use_only_the_applicable_procedure(retriever, question, previous, mode):
+    from app.rag.tiers import record_tags
+
+    plan, hits = evidence(retriever, question, previous)
+    assert [f.airport_procedure for f in plan.facets] == [mode]
+    procedure = {c["record_id"] for c in retriever.primary.records if "tag:process" in record_tags(c)}
+    if mode:
+        assert len(hits) == 1 and hits[0].tier == 1 and ids(hits) <= procedure
+    elif "Domestic" in question or "selfie" in question:
+        assert not (ids(hits) & procedure)
+
+
+def test_failed_trial_gate_preserves_primary_evidence_on_retry(app_factory, monkeypatch):
+    from datetime import date
+
+    from app.services.prompts import INSUFFICIENT
+    from tests.conftest import FakeSarvam
+
+    fake = FakeSarvam(lambda _: FakeSarvam.ok(INSUFFICIENT))
+    question = "What if the e-gate fails to recognise my face during the international trial?"
+    with app_factory(fake) as client:
+        data = {"message": question, "locale": "en", "conversation_id": "gate-failure"}
+        assert client.post("/api/v1/chat", json=data).json()["status"] == "insufficient_evidence"
+        assert len(fake.requests) == 1
+        turn = fake.requests[0]["messages"][-1]["content"]
+        assert FakeSarvam.evidence_files(fake.requests[0]) == [SOURCE_ID]
+        assert "manual-process fallback" in turn
+        monkeypatch.setattr(clock, "india_today", lambda: date(2027, 1, 1))
+        assert client.post("/api/v1/chat", json=data).json()["status"] == "insufficient_evidence"
+        assert len(fake.requests) == 1
+
+
+def test_trial_gate_grounding_retains_hindi_entry_step_without_inline_marker(retriever):
+    from app.security.grounding import ground_answer
+
+    _, hits = evidence(retriever, "अंतरराष्ट्रीय ट्रायल में ई-गेट पर क्या करें?")
+    answer = ("अंतरराष्ट्रीय ट्रायल के दौरान टर्मिनल एंट्री पर सक्षम डिजी यात्रा लेन का उपयोग करें। "
+              "सुरक्षा और इमिग्रेशन प्रक्रियाओं को पूरा करें [1]।")
+    grounded = ground_answer(answer, {1: 0}, [hits[0].text], verified_current=frozenset({0}))
+    assert grounded.dropped == 0 and "टर्मिनल एंट्री" in grounded.text
+
+
 # ------------------------------------------------------------------------------------- integrity
 def test_source_hash_classification_and_pending_approval():
     entry = json.loads(MANIFEST.read_text())["files"]

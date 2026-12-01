@@ -734,7 +734,8 @@ class ChatService:
         wanted = max(s.retrieval_top_k, limit) if adaptive else s.retrieval_top_k
         if tiered:
             candidates = self.d.retriever.complete(plan, await self._supplements(plan), max(wanted, 2 * parts, 10 if adaptive else 0))
-            if retrieval_retry:  # the first evidence was not enough: continue down the tiers
+            if retrieval_retry and not any(f.airport_procedure for f in plan.facets):
+                # Continue down the tiers only when the applicable airport procedure is not already documented.
                 have = {c.chunk_id for c in candidates}
                 candidates += [c for c in self.d.retriever.lower(lookup, limit, facet=plan.facets[0])
                                if c.chunk_id not in have]
@@ -835,6 +836,16 @@ class ChatService:
                 messages.append({"role": t.role, "content": t.content})
         turn = build_user_turn(question, evidence, compact=s.rag_context_optimization_enabled, trial=trial,
                                primary=tiered)
+        procedures = {f.airport_procedure for f in plan.facets}
+        if "failure" in procedures:
+            turn += ("\nFor a failed trial gate or facial check, lead with the cited manual-process fallback. "
+                     "Do not give scanner instructions, diagnose an outage, or infer availability at another touchpoint.")
+        if "steps" in procedures:
+            turn += ("\nFor trial airport instructions, make the first sentence a short conditional instruction about "
+                     "the enabled lane at terminal entry (टर्मिनल प्रवेश in Hindi). "
+                     "Use an imperative, not 'must', 'required' or 'करना होगा' for using Digi Yatra. "
+                     "Cite each step separately. Distinguish mandatory airline document checks and security/immigration "
+                     "from optional later Digi Yatra touchpoints. Include their airport and airline conditions and the manual fallback.")
         if s.conversational_answers_enabled:
             turn += "\nLead with the answer in everyday language. Use 1–4 sentences for simple questions. Avoid source narration."
         if same_evidence:

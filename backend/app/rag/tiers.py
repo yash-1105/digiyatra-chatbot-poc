@@ -23,7 +23,7 @@ from app.rag.multilingual import HINDI_STOP
 from app.rag.query import evidence_tokens, normalize_query
 from app.rag.routes import RouteQuery, RouteTable, parse_route_query
 
-POLICY_VERSION = "2026-12-02-v4"  # part of the cache key: changing priority rules invalidates cached answers
+POLICY_VERSION = "2026-12-02-v5"  # part of the cache key: changing priority rules invalidates cached answers
 PHRASE_WEIGHT = 0.6     # search phrases only rank passages that passed every scope, date and approval check
 WORDS_CONFIDENT = 0.55  # a word match this good is never reordered by search phrases
 PHRASE_MIN = 0.24       # … enough to keep a passage whose words differ from the question's
@@ -302,9 +302,34 @@ class Facet:
     similar: dict[str, float] = field(default_factory=dict, repr=False)  # search-phrase similarity per passage
     historical: bool = False      # asks about the past
     after: bool = False           # asks about the time after a closing date
+    airport_procedure: Literal["steps", "failure", ""] = ""
     # Filled by the staged search:
     tiers: list[int] = field(default_factory=list)
     status: str = "open"          # covered | partial | open | expired | superseded
+
+
+_GATE = re.compile(r"\be[ -]?gates?\b|ई[- ]?gate|\b(?:airport|entry|boarding|terminal) gates?\b")
+_FACE = re.compile(r"\b(?:face|facial)\b|चेहर[ाे]|चेहरे")
+_FAILURE = re.compile(r"\bfail\w*\b|\b(?:not|doesn.t|didn.t|won.t|cannot|can.t)\s+(?:recogn\w*|scan|match|verify|work)\b|"
+                      r"\b(?:identity|recognition|match)\s+not\b|\b(?:nahi|nahin|nhi)\b|नहीं|असफल")
+_GATE_STEPS = re.compile(r"\b(?:how|steps?|procedure|process|instructions?|kaise|kya kar\w*)\b|"
+                         r"\bwhat (?:should|do|to)\b|क्या (?:कर|हो)|कैसे|प्रक्रिया|\s+steps?\s*\?")
+
+
+def airport_procedure(facet: Facet) -> Literal["steps", "failure", ""]:
+    if facet.scope != "trial":
+        return ""
+    q = normalize_query(facet.text)
+    earlier = normalize_query(facet.earlier)
+    if re.search(r"\b(?:domestic|selfie|registration|enrol\w*|otp|nfc|password)\b|सेल्फी|पंजीकरण", q):
+        return ""
+    if _FAILURE.search(q) and (_GATE.search(q) or (_FACE.search(q) and re.search(r"\b(?:airport|terminal)\b", q))
+                               or (_GATE.search(earlier) and (_FACE.search(q) or _PRONOUN.search(q)))):
+        return "failure"
+    if _GATE.search(q) and _GATE_STEPS.search(q) and not re.search(
+            r"\b(?:eligible|participat\w*|which (?:airports?|flights?)|how many)\b|पात्र", q):
+        return "steps"
+    return ""
 
 
 @dataclass
@@ -452,6 +477,11 @@ def analyse(question: str, previous: list[str] | None = None, follow_up: bool = 
         for f in facets:
             if f.scope == "neutral":
                 f.scope, f.inherited = "trial", True
+    for facet in facets:
+        if facet.historical and airport_procedure(facet):
+            # A passenger asking what to do "during the trial" is not asking what happened in the past.
+            q = re.sub(r"\bduring the (?:international )?trial\b", "", normalize_query(facet.text))
+            facet.historical = bool(_PAST.search(q))
     return facets
 
 

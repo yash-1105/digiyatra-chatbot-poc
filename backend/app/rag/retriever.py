@@ -435,6 +435,17 @@ class Retriever:
     def _trial_stage(self, facet: tiers.Facet) -> list[RetrievedChunk]:
         p = self.primary
         assert p is not None
+        if (procedure := tiers.airport_procedure(facet)) and (record := next(
+                (c for c in p.records if "tag:process" in tiers.record_tags(c)), None)):
+            if newer := self.newer_official(facet):
+                facet.status, facet.tiers = "superseded", [OFFICIAL]
+                return [self._hit(c, 1.0) for c in newer]
+            if not facet.historical and (not self._active(record) or tiers.mentions_after(facet.text, p.ends or "")):
+                facet.status = "expired"
+                return []
+            facet.status, facet.tiers = "covered", [PRIMARY]
+            facet.airport_procedure = procedure
+            return [self.record_hit(record)]
         route = (p.routes is not None and facet.scope == "trial" and facet.route.eligibility
                  and (facet.route.specific or facet.route.generic))
         ranked = [m for m in (replace(m, phrase=facet.similar.get(m.chunk["chunk_id"], 0.0)) for m in p.rank(facet))

@@ -1,5 +1,15 @@
 # Final integration and deployment readiness (Tasks 1–4)
 
+## MacBook release update: international trial e-gate guidance
+
+The targeted MacBook correction recognizes trial e-gate instructions and failed facial checks in English, Hindi and Hinglish, including short follow-ups. It uses the approved airport-procedure passage when applicable and keeps generic legacy e-gate instructions out of the prompt and retrieval retry for that question. It distinguishes enabled terminal entry, airline document checks, security and immigration, conditional later touchpoints, and the manual process if a step fails. Hindi grounding now recognizes terminal-entry and lane terminology. The corpus, phrase and eligibility files retain the §0 digests. Packages must record the commit containing this update.
+
+The initial smoke test exposed an unqualified boarding-gate claim. In the corrected smoke test all three configured providers returned live completions. Both e-gate questions used tier 1 evidence across the three providers. All three answered the failed facial check with the manual fallback. Anthropic omitted that fallback in the general procedure answer, where it correctly gave the entry and later-touchpoint conditions. No corrected answer had a critical factual error. The ten-case operational sample per provider contains six generated replies and four deterministic replies, with four successful earlier Sarvam results reused. A conservative completeness review scored Sarvam 9/10, Anthropic 8/10 and Novita 9/10. These are small smoke-test results. The independent customer-facing acceptance and content-owner gates in §0 remain open.
+
+The final targeted flight, credential, expiry and e-gate selection passed 227 tests. Keep official serving, synchronization and YouTube off. Take and verify the production PostgreSQL backup before deploying, and retain the migration 0008 recovery procedure in §8. No production action was taken during MacBook validation.
+
+## Original integration record
+
 Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). The final release (§0) was verified on 2026-12-02 on `feature/priority-knowledge-retrieval`. **It hasn't been merged. Nothing was deployed, provisioned or enabled.** Every production step below needs separate owner approval. Where this document differs from an older report or from `DEPLOYMENT_HANDOFF.md` §19, **this document wins**. It contains no secrets or private content.
 
 ## 0. Final release: what will be deployed (2026-12-02)
