@@ -33,6 +33,8 @@ _STR_FIELDS = [
     "applicable_topics", "scope", "parent_id", "route",
     # Offline-written search phrases (JSON list): used to find a passage, never shown or sent to a provider.
     "search_phrases",
+    # Review decision about an original passage: None (usable), "historical" (archive only) or "excluded".
+    "current_use",
 ]
 
 # Source priority: 1 = primary document, 2 = verified official record, 3 = original approved corpus.

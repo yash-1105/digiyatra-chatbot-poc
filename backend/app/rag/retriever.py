@@ -606,7 +606,7 @@ class Retriever:
                          section: str | None = None) -> RetrievedChunk | None:
         """Look up one focused passage in the same in-memory approved index used by search."""
         for row in self._chunks:
-            if row["source_file"] == source_file and not _lapsed(row) and (
+            if row["source_file"] == source_file and not _lapsed(row) and not row.get("current_use") and (
                 (question and row.get("question") == question) or (section and row["section"].endswith(section))
             ):
                 return self._hit(row, 1.0)
@@ -616,6 +616,8 @@ class Retriever:
         """Original-corpus passages that newer knowledge replaced, or whose rules are domestic-only."""
         if tier_of(c) != LEGACY:
             return False
+        if c.get("current_use"):  # reviewed: out of date, or only for questions about the past
+            return True
         claims = self._legacy_claims.get(c["chunk_id"], set())
         if claims & self._superseded:
             return True
@@ -681,7 +683,8 @@ class Retriever:
             c = self._chunks[i]
             if c.get("record_type") == "video":
                 continue  # metadata-only: recommended separately, never answer evidence
-            if tier_of(c) not in tiers_allowed or _lapsed(c) or (not archive and self._blocked(c, facet)):
+            if (tier_of(c) not in tiers_allowed or _lapsed(c) or c.get("current_use") == "excluded"
+                    or (not archive and self._blocked(c, facet))):
                 continue
             # Applicability is checked locally on every request: an expired trial or a not-yet-
             # effective notice is never served, even before the next synchronisation runs.
