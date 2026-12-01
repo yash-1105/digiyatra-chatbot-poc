@@ -216,7 +216,7 @@ The Hostinger dev database's admin account is **not** transferred, so production
 | Inspect retrieval / show index metadata | `python -m app.cli query "…"` / `stats` | |
 
 **Persistence strategy (Railway disks are ephemeral).** The index is a *derived artefact*:
-- The image bundles `knowledge/deploy/chunks.jsonl`, whose SHA-256 is recorded in `corpus.json`. `ensure-index` rebuilds LanceDB deterministically from it in about 2 seconds (lexical embeddings, no network), so redeploys and restarts can never silently lose the index.
+- The image bundles `knowledge/deploy/chunks.jsonl`, whose SHA-256 is recorded in `corpus.json`. It also bundles `phrases.json` (private search phrases with their own checksum). `reindex` does not create that file, and packaging stops without it. `ensure-index` rebuilds LanceDB deterministically from it in about 2 seconds (lexical embeddings, no network), so redeploys and restarts can never silently lose the index.
 - The verified sequence was:
   1. a fresh container built the index;
   2. a restart reported "Index OK (no rebuild)";

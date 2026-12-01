@@ -4,7 +4,9 @@ Tasks 1–3 were verified on 2026-11-30 and merged into `main` (`a81332e`). Task
 
 ## 0. Task 4: approved FAQ, source priority and final validation (2026-12-01)
 
-Full results, limits and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md`. **Application code: `989f9c5`.**
+Full results, limits and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_REPORT.md` (the final review is in its §14). **Application code: `a44615d`.**
+
+> **Not ready for an unsupervised customer launch.** On 184 new questions, scored once, the frozen code got **120 right (65.2%; target 90%)**, FAQ **24/36 (66.7%; target 95%)**, with **2 critical flight cases (target 0)**. The previous push got 100/184 (54.3%) with 3. One critical case was a real bug that could call some domestic trips eligible. It is fixed and broadly tested, but has no new independent score. The reply in the other case was correct, but it still counts.
 
 - **FAQ approved for customer-facing use:** this exact file only. Recorded approver: *Issuing office (approval confirmed by project owner)*. Nothing else was approved. Content-owner sign-off of the **original** corpus is still **pending**.
 - **Expected corpus: 176 chunks** (119 original + 57 primary) from **27 documents**, with `corpus_sha256` `c66686c9b72f…`. Both package inventories must show this, `chunks_by_tier` `{"1": 57, "3": 119}`, the release commit, `backend_worktree_clean: true` and an **empty** `withheld_pending_approval`. Any other result means **stop**. Below, "the expected corpus" means this one. **Before this release**, production serves the 119-chunk corpus (`adff17c04192…`).
@@ -13,20 +15,23 @@ Full results, limits and the MacBook file list: `PRIORITY_KNOWLEDGE_RETRIEVAL_RE
 - **Migration `0008_evidence_tiers`** adds one nullable analytics column. **Any older image needs the §8 stamp before it can start.**
 - **Unchanged:** provider settings, sync schedules, production flags, caches (still off) and YouTube (still off).
 
+- **Driving Licence: resolved, no longer a blocker.** On 2026-12-01, the project owner confirmed that Driving Licence is accepted for domestic registration and travel, after checking with the office and independently online. Domestic journeys use Aadhaar **or** Driving Licence, and this rule doesn't end with the trial. The international trial needs an Indian ePassport credential. This doesn't approve any other document.
+- **`knowledge/deploy/phrases.json` is a required private file** (`phrases_sha256` `7956026c5d39…`). `reindex` doesn't create it, so transfer it privately. The packaging script stops without it, and both package inventories must show this hash. The phrases only help to find passages and never reach a model or a customer. The corpus and manifest are unchanged.
+
 | Task 4 check | Result |
 |---|---|
-| **Independent questions (first and only run per set)** | **27/72 → 47/72 → 50/72**; the final safety fixes came after the last score |
-| Backend, offline / PostgreSQL 16.2 | **1,093 passed** / **346 passed**, 0 failures |
-| Route rows and broad flight/expiry safety tests | Pass; no wrong "listed" answer or missing "trial has ended" message in any tested case |
-| P95 retrieval against the old code | 409 → **58 ms** overall; every category is at least 211 ms faster |
-| 1–50 simultaneous users, locally, mocked models | About 4 → **14–21 requests/s**, 0 failures |
-| Average complete request (estimated tokens) | **About 7% larger**; no overall saving is claimed |
-| Expanded evaluation, **mocked**: standard / strict | 825/828 / 807/828, 0 critical failures; the misses are explained in the report |
-| Browser tests, **mocked** | 27/27 |
-| Migration drill with 0004 and 0007 code against 0008 | 16/16 steps |
+| **Independent set D: 184 questions, one run** | **120/184 (65.2%)**; targets missed. Previous push, same questions: 100/184 |
+| Domestic trips wrongly "listed" in 11,830 new test questions | Previous push and frozen code **2,380** → **0** after the fix |
+| Driving Licence policy: 12 questions × 3 languages × 3 mocked providers | **108/108** |
+| Backend, offline / PostgreSQL 16.2 | **1,330 passed** / **347 passed**, 0 failures |
+| Larger evaluation, **mocked**: strict / standard | **825/828** / 822/828, 0 critical failures |
+| Retrieval P50 / P95 / P99, same benchmark run (frozen code, before the flight fix) | Previous push 4.2 / 46 / 55 ms → **7.0 / 62 / 90 ms** |
+| Average complete request (estimated tokens) | **+1.8%** against the previous push; no saving |
+| 1–50 simultaneous users, locally, mocked models | 17–21 requests/s, 0 failures |
+| Browser tests, **mocked** / migration drill | 27/27 / 16/16 |
 | Live model answers, Docker build | **Not tested** |
 
-**Before customers rely on this release:** test all three real models in English, Hindi and Hinglish, with a passing score agreed in advance. Include the e-gate question, unclear flight wording and new questions from outside the project. Ask the issuing office to confirm that Driving Licence is accepted for domestic journeys. Report §11 has the full list.
+**Remaining blockers:** retrieval accuracy below target. Live tests of all three models, including the e-gate question, credential questions, unclear flight wording (which goes to the model) and new questions from outside the project, with a passing score agreed in advance. Content-owner sign-off of the **original** corpus. A check for automatic deployments before any merge. The Docker build, and Railway and Vercel settings. The migration 0008 rollback stamp (§8). Review of official records, and the trial's end on 31 December 2026. YouTube compliance.
 
 ## 1. Defects found and fixed in this review (Tasks 1–3)
 

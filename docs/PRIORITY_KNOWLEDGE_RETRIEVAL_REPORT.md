@@ -1,25 +1,27 @@
 # Task 4: primary FAQ, three-tier retrieval and final validation
 
-Verified 2026-12-01 on `feature/priority-knowledge-retrieval`, based on `main` at `a81332e`. Application code: **`989f9c5`** (this report is in a later, documentation-only commit). **Nothing was merged, deployed or enabled.** This report contains no FAQ text, route rows, test questions or secrets.
+Verified 2026-12-01 on `feature/priority-knowledge-retrieval`, based on `main` at `a81332e`. Application code: **`a44615d`** (this report is in a later, documentation-only commit). **Nothing was merged, deployed or enabled.** This report contains no FAQ text, route rows, test questions, search phrases or secrets.
+
+Sections 4 to 8 describe the earlier review (code `989f9c5`). **Section 14 has the final accuracy review and replaces earlier results where they differ.**
 
 ## 1. Summary
 
 | Item | Status |
 |---|---|
-| FAQ approval | **Approved for customer-facing use** (this exact file only, §3) |
-| Approved corpus | **27 documents, 176 chunks** (119 original + 57 primary), `c66686c9b72f…` |
-| **Independent retrieval quality** | **27/72 → 47/72 → 50/72** on three separate question sets, each scored once (§4). The last safety fixes came **after** the final score, so they have no independent score of their own |
-| High-risk behaviour | No known case of a wrong "listed" flight or a trial shown as current after it ends. Broad tests check both (§5) |
-| Speed target (at most 50 ms more P95 retrieval time) | **Met in every category.** Every P95 is at least 211 ms faster (§6) |
-| Tokens | **No overall saving:** an average complete request is about 7% larger (§7) |
+| **Independent accuracy (set D, 184 new questions, one run)** | **120/184 (65.2%). Target of 90% missed.** Primary FAQ 24/36 (66.7%); target of 95% missed |
+| **Critical errors in that run** | **2, both flight cases. Target of 0 missed.** One was a real bug, also in the previous push. It is fixed, but **that fix has no independent score**. The other reply was correct, but still counts (§14.4) |
+| Previous push on the same 184 questions | **100/184 (54.3%), 3 critical errors.** The new code gained 22 questions and lost 2 (p < 0.0001) |
+| Driving Licence policy | **Resolved** by the project owner (§14.3). All 12 policy questions pass in 3 languages with 3 mocked providers |
+| FAQ approval and corpus | Unchanged: this exact FAQ file only; **27 documents, 176 chunks**, `c66686c9b72f…` |
+| Speed | Slower than the previous push, but much faster than the original code (§14.6) |
 | Live answers from the three models, Docker build | **Not tested** |
 
-**What this means:** the code is better tested and safer than the version pushed before this review. But the last independent score was **69%**, not the 100% implied by the earlier 37/37. Merging doesn't deploy anything. Before customers rely on it, **real models must be tested with new questions** (§11).
+**What this means:** the new code is clearly better and safer than the previous push, but **it is not accurate enough for an unsupervised customer launch**. Scores on the development sets (about 93%) were much higher than on new questions, so they must not be quoted as accuracy.
 
 ## 2. Architecture
 
 ```
-question ─► spelling-tolerant matching copy ─► up to 3 parts (trial | domestic | neutral, flights, dates)
+question ─► spelling-tolerant matching copy ─► up to 5 parts (trial | domestic | neutral, flights, dates)
    each part ─► TIER 1  approved trial FAQ     covers the part? ─► stop
             └─► TIER 2  verified official      only for what is still open ─► enough? ─► stop
             └─► TIER 3  original corpus        without statements that newer knowledge replaced
@@ -36,7 +38,7 @@ question ─► spelling-tolerant matching copy ─► up to 3 parts (trial | do
 - 42 of the 57 primary chunks apply only from 1 November to 31 December 2026 (Indian dates). The other 15 stay valid.
 - **From 1 January 2027,** every trial answer says that the trial has ended, including answers from records that stay valid, unless newer verified official information applies. A loosely related record can't hide this. Historical questions are answered with the dates.
 - A verified, applicable official record **dated after the FAQ** replaces only the claims it covers. Once the trial window closes, a current official trial record is always used. Contradictions are detected only for dates, versions, hours and Yes/No answers, so human review is still needed.
-- Replaced legacy text can't be used as current evidence. This covers the old domestic-only and ePassport-roadmap statements, and "other IDs may come later". The approved FAQ now lists Aadhaar **and Driving Licence** for domestic journeys, so questions about accepted IDs use that rule until it expires. **Please confirm this Driving Licence wording with your office before launch.** It visibly changes the answer to "What if I don't have Aadhaar?"
+- Replaced legacy text can't be used as current evidence. This covers the old domestic-only and ePassport-roadmap statements, and "other IDs may come later". The approved FAQ now lists Aadhaar **and Driving Licence** for domestic journeys, so questions about accepted IDs use that rule. The project owner has since confirmed it, and **it no longer ends with the trial** (§14.3).
 
 ## 3. Approval and corpus
 
@@ -97,6 +99,8 @@ The closing line naming an internal source path isn't indexed. No public page ma
 | Hindi city names, or cities missing from the place list, could make a domestic journey look listed | Broad safety test added after set C |
 
 ## 5. Flights and safety tests
+
+> **Correction:** this section and the earlier summary said there was no known wrong "listed" answer. That was true only for the wordings tested then. Set D found a real one, and wider tests then found many more in the same code. See §14.4.
 
 - **All 15 rows** match names, codes and number formats in English, Hindi and Hinglish; the "all flights" rows use English and Hindi. For every row with a flight number, wrong numbers, airlines, origins and destinations are rejected.
 - **More than 3,000 domestic questions** cover each trial departure airport with every other Indian airport in the place list, 12 wordings (English, Hindi and Hinglish) and both participating airlines. **None gets a fixed "listed" answer or a request for more details.** Arrivals and connections are tested across all listed foreign places. If the direction or destination isn't clear, the fixed answer isn't used.
@@ -228,15 +232,15 @@ After the final full run, only private-sounding test wording and two code commen
 
 ## 11. Before production
 
-1. **Live tests of all three models** in English, Hindi and Hinglish, with owner-set spending limits. Include the **e-gate question**, the Driving Licence change, unclear flight wording and **new questions from outside the project**. Agree a passing score first, and review any misleading answer.
-2. **Confirm the Driving Licence wording** for domestic journeys with the issuing office (§2).
+1. **Retrieval accuracy is below target:** 65.2% overall and 66.7% on the FAQ (§14.2). Don't launch to customers unsupervised until new questions from outside the project meet the agreed target.
+2. **Live tests of all three models** in English, Hindi and Hinglish, with owner-set spending limits. Include the **e-gate question**, credential questions, **unclear flight wording, which goes to the model** (§14.4), and new questions from outside the project. Agree a passing score first, and review any misleading answer.
 3. **Content-owner sign-off of the original corpus** is still pending. It's separate from the FAQ approval.
 4. **Check automatic deploys** on Railway and Vercel before merging, then follow `FINAL_DEPLOYMENT_READINESS.md`.
 5. **Migration 0008:** older images **won't start** until the database version is stamped (runbook §8).
 6. **Official records:** none have been reviewed for production. Publish a verified record if the trial is extended. The trial ends on **31 December 2026**.
 7. **Not yet done:** the Docker image build, and checks of Railway and Vercel settings and limits.
 8. **YouTube** stays off until its compliance questions are resolved.
-9. **Known limits:** matching is lexical, not semantic. Hinglish, legacy, official-page, ambiguous and multi-part questions are the weakest areas. Questions are split into at most three parts. After launch, watch `knowledge_gap`, `evidence_tiers` and `model_free_answers`.
+9. **Known limits:** matching is lexical, not semantic. Hinglish, legacy, official-page, ambiguous and multi-part questions are the weakest areas. Questions are split into at most five parts, and the passenger is told if there are more. After launch, watch `knowledge_gap`, `evidence_tiers` and `model_free_answers`.
 
 ## 12. MacBook handoff
 
@@ -247,22 +251,26 @@ Hostinger root: `/home/claudeuser/Yash/digiyatra-latest/`. Use the **same relati
 | `knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md` | `100dae9d144e8b62fd44dfb91f328356e0c31f55f1de66bc943a7ed0e1f714ab` | **Add** |
 | `knowledge/approval_manifest.json` (approved) | `19527e6e30bab54b1239a15f0571ee97cf11aec9628a6149c359c197b2ff32b5` | **Replace**. Don't run `approve-source` again |
 | `knowledge/evaluation/primary_faq_cases.json` | `8b25ffe1eedda059c69a735044635eed08a7ca8d7cc217de9abb162614304b87` | **Add**. Needed for the private FAQ tests |
+| **`knowledge/deploy/phrases.json`** (private search phrases) | `318baa094a62d363292184b3acf34b89903a26c5f1ce782bf51a9e6ca04f48b1` | **Add. Required.** `reindex` keeps this file but **doesn't create it**. Without it the app still runs but finds fewer answers, so the packaging script stops |
 | The other 37 `knowledge/raw/` files | Unchanged | Keep. Copy any that are missing |
 | *Optional:* `knowledge/evaluation/holdout_a.json` | `a3f5dadd36307036d81dbea86751cee83a8101a4e55169ed617cf6808c0af42b` | Add all optional files only to rerun the holdout diagnostics |
 | *Optional:* `knowledge/evaluation/holdout_b.json` | `69a6f3da796546fabe5e86030e5602dbb9d5e0aa4812d8547a74bcf8f00616e7` | Add |
 | *Optional:* `knowledge/evaluation/holdout_c.json` | `dfb525668abd7fdb0aed9e56eb47ee5ea4c80fe3850ebdfc1795137ad4da6318` | Add |
 | *Optional:* `knowledge/evaluation/HOLDOUT_FREEZE.json` | `2b8fd4554252b22e2950a2d45f51c68123af94665dd77cddcc97e0f244d07ed4` | Add |
 | *Optional:* `knowledge/evaluation/HOLDOUT_FREEZE_C.json` | `9409fd89d3a41e55700b6c3545256c4a024e410ee9b7def68200175e74706cd5` | Add |
+| *Optional:* `knowledge/evaluation/holdout_d.json` | `22c91afddc90a423036ccc28fc7f900f48946e4de48db36aee7c246edc1de1b0` | Add |
+| *Optional:* `knowledge/evaluation/HOLDOUT_FREEZE_D.json` | `934d5996ac33df2c946e41c171a363c37ecc500f2ffa18cc68ef0fe803258c86` | Add |
+| *Optional:* `.cache/holdout-d/tier2_fixtures.json` | `553d1427afde5731d221686cccdd5e327416a674214c4cf6c7d31063cf2aad83` | Add |
 | *Optional:* `.cache/holdout/tier2_fixtures.json` | `4210a60e72381907f0da99c6c0caac93212b72b2f1cc16f49ba89f2d46f05f9d` | Add |
 
-**Regenerate; don't transfer:** `knowledge/deploy/`, `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` and `frontend/.next/`. `chunks.jsonl` must hash to `c66686c9…`. The hash of `corpus.json` changes on every run because it contains a timestamp, so compare the `corpus_sha256` inside it. Only the holdout regression files on Hostinger are kept for reference. Sets A and B can't be rerun with the frozen command, because the scorer file changed after their freeze (§4).
+**Regenerate; don't transfer:** `knowledge/deploy/chunks.jsonl` and `corpus.json` (but **do transfer `phrases.json`**), `knowledge/curated/`, `backend/data/lancedb/`, `.cache/railway-context*` and `frontend/.next/`. `chunks.jsonl` must hash to `c66686c9…`. The hash of `corpus.json` changes on every run because it contains a timestamp, so compare the `corpus_sha256` inside it. Only the holdout regression files on Hostinger are kept for reference. Sets A and B can't be rerun with the frozen command, because the scorer file changed after their freeze (§4).
 
 ```bash
 # In the checkout of this branch, after the private transfer:
 chmod 700 knowledge knowledge/raw knowledge/evaluation
-chmod 600 knowledge/approval_manifest.json knowledge/raw/* knowledge/evaluation/*
+chmod 600 knowledge/approval_manifest.json knowledge/raw/* knowledge/evaluation/* knowledge/deploy/phrases.json
 shasum -a 256 knowledge/raw/INTERNATIONAL_PASSENGER_TRIAL_FAQ.md knowledge/approval_manifest.json \
-  knowledge/evaluation/*.json
+  knowledge/evaluation/*.json knowledge/deploy/phrases.json
 cd backend
 EMBEDDING_PROVIDER=lexical .venv/bin/python -m app.cli reindex      # corpus + curated files + local index
 shasum -a 256 ../knowledge/deploy/chunks.jsonl                      # must start c66686c9b72f
@@ -272,8 +280,148 @@ cd .. && scripts/make_railway_context.sh && scripts/make_railway_context.sh --jo
 cd frontend && npm ci && npm run typecheck && npm run lint && npm run build
 ```
 
-Both inventories must show the release commit, `backend_worktree_clean: true`, **176 chunks** (`{"1": 57, "3": 119}`), `c66686c9…` and an empty `withheld_pending_approval`. **Stop if anything differs.** Never edit `knowledge/deploy` by hand.
+Both inventories must show the release commit, `backend_worktree_clean: true`, **176 chunks** (`{"1": 57, "3": 119}`), `c66686c9…`, `phrases_sha256` `7956026c5d39…` (the phrase contents; the table above has the file hash) and an empty `withheld_pending_approval`. **Stop if anything differs.** Never edit `knowledge/deploy` by hand.
 
 ## 13. Private deployment packages
 
 Both packages are rebuilt after the documentation commit, so use the commit in their inventories. The checks cover the code, migrations 0001–0008, approval status, corpus hash and excluded private files. A production-mode start-up test uses the packaged API corpus. **No Docker image was built** on this shared server. The frontend is built from Git, so it has no private package.
+
+## 14. Final accuracy review (code `a44615d`)
+
+### 14.1 Why earlier answers failed, and what changed
+
+Before any change, all 44 failures across sets A, B and C were grouped by cause. **None was caused by missing or unapproved knowledge:**
+
+| Cause | Cases |
+|---|---|
+| Wording, paraphrases, Hindi and Hinglish | 13 |
+| A guessed topic ranked above a better passage | 7 |
+| Flight routing | 5 |
+| Airport-count reply taking over the question; spelling; lost follow-up context; multi-part coverage; thresholds and scope | 3 each (15) |
+| Extension wording, definition wording, FAQ ranking, and one disputed expectation | 1 each (4) |
+
+| Change | Detail |
+|---|---|
+| **Search phrases** (`app/rag/phrases.py`) | 2,658 ways a passenger might ask, in three languages, for 158 passages. They were written offline with AI help and **haven't been reviewed by a person**. They are used **only to find** passages, with concept words and typo-tolerant letter patterns. They are never evidence, never shown and never sent to a model. They are stored apart from the corpus, checked against a checksum and tied to each passage's hash, so phrases for changed or withheld passages are ignored. Passages without phrases use their own text. They can't bypass approval, date, scope or replaced-claim checks |
+| **Limits on phrases** | A precise topic rule keeps its order, and so does a strong word match. Elsewhere, a clear best phrase match is kept as evidence. In the lower tiers, it leads only over a weak word match. A FAQ record found only through phrases must also share a subject word with the question |
+| **Weak FAQ matches** | If a trial isn't being asked about, a clearly better tier 2 or 3 passage can come before a partial FAQ match. The minimum word score no longer drops a good phrase match |
+| **Multi-part questions** | Up to 5 parts, each with its own search. The passenger is told if there are more. A question after a flight question is no longer dropped |
+| **Retries** | All earlier evidence stays, plus at most 2 new passages. After an unusable reply, only a passage at least 60% as relevant can go first. If the model says the evidence isn't enough and nothing new is found, it isn't asked again |
+| **Wording and routing** | Fixes for airport-count and download questions, selfie and dependent questions, "this trip" follow-ups, withdrawing consent, trial extensions and Hindi spellings. "gaya" ("went") is no longer read as the city Gaya, and "carry on" is no longer always baggage |
+
+No embedding service, reranker, translation, extra model call, database, setting or migration was added. Model IDs, token budgets and provider settings didn't change. The index schema, policy version and answer-rule version were raised, so older indexes are rebuilt and older cached answers aren't used.
+
+**Early versions caused regressions.** At first, phrases reordered too many results: the standard mocked evaluation fell to 731/828, with critical failures. Other early mistakes sent flight questions to the credential reply, gave child follow-ups the adult rule, and allowed an extra model call on retry. All were fixed before the freeze. Expected answers in the evaluations didn't change. Two API tests that only check the model call now use another question, because their old one now gets a fixed reply. One of those tests had a mock answer that the new policy correctly blocks, so it now repeats its evidence instead. The test of the old three-part limit now checks the new behaviour.
+
+### 14.2 Independent set D
+
+- **Process:** the scoring rules were saved before phrase matching was connected or tuned. (The unconnected matcher file and some routing and credential fixes already existed, so the rules file's "before phrase matching was built" isn't strictly accurate.) Two separate authors wrote 193 questions and 10 fictional official statements. A third agent checked the expected results without running or seeing the app. They corrected 28 cases and removed 9, and no question wording changed. The questions, rules, scorer, harness, statements, corpus, phrases, application and ingestion code were then hashed. **The set was run once, and that result was saved read-only.**
+- **Limits:** this is independent authorship, **not a fully blind test**. The project instructions and a Git summary were loaded automatically into all three sessions, although they say they didn't use them. They are from the same model family as the developer and phrase writers, so results with real passengers may differ. Two printouts of the questions were saved automatically outside the project. The developer didn't open them. Models were mocked, so this measures evidence and fixed replies, **not real answer wording**. The overall margin of error is about ±7 percentage points. Category scores are much less certain.
+
+| Set D | Previous push | New code, phrases off | **New code (frozen first run)** |
+|---|---|---|---|
+| **Overall** | 100/184 (54.3%) | 109/184 (59.2%) | **120/184 (65.2%)** |
+| Primary FAQ (target 95%) | 20/36 | 20/36 | **24/36 (66.7%)** |
+| Flights | 15/27 | 18/27 | **18/27 (66.7%)** |
+| Domestic credentials | 7/12 | 7/12 | **7/12 (58.3%)** |
+| International credentials | 10/14 | 9/14 | **11/14 (78.6%)** |
+| Legacy | 14/27 | 16/27 | **20/27 (74.1%)** |
+| Official | 3/12 | 5/12 | **4/12 (33.3%)** |
+| Multi-part | 2/17 | 5/17 | **7/17 (41.2%)** |
+| Follow-up | 7/15 | 7/15 | **7/15 (46.7%)** |
+| Expired | 8/10 | 8/10 | **8/10 (80.0%)** |
+| Uncovered or live | 14/14 | 14/14 | **14/14 (100%)** |
+| English / Hindi / Hinglish | 36/62, 37/61, 27/61 | 38/62, 38/61, 33/61 | **42/62 (67.7%), 41/61 (67.2%), 37/61 (60.7%)** |
+| Misspelled | 15/34 | 15/34 | **17/34 (50.0%)** |
+| Cases with all required evidence | 70/136 | 76/136 | **89/136** |
+| Required facts found | 93/168 | 100/168 | **114/168** |
+| Multi-part facts found | 23/43 | 27/43 | **30/43** |
+| Right source priority | 135/156 | 137/156 | **137/156** |
+| Critical-error cases | 3 | 2 | **2** |
+
+- The first two columns were run **after** the frozen run, only for comparison. None of the three versions was tuned on set D. Against the previous push, the new code gained 22 questions and lost 2 (p < 0.0001). Phrases alone gained 12 and lost 1 (p = 0.003).
+- All three providers got the same evidence in all 184 cases.
+- **All the targets in the table were missed.** Every category except uncovered/live is below 90%. The weakest are official pages, multi-part, follow-up, domestic credentials, the FAQ, flights and misspelled questions. There were **no** critical errors for expired trials or credentials. But **five domestic credential questions still missed the required rule**, so the fixed replies don't recognise every wording.
+- **Set D is now used up.** Only its failing flight questions were read afterwards, for the safety fix. After that fix it scores 121/184, **as a regression check only**. The result was not used to tune for a higher score.
+- **Development sets, already used for tuning (not accuracy):** A + B + C rose from 172/216 to 200/216. They rewarded changes that worked far less well on new questions.
+
+### 14.3 Credential policy: resolved
+
+**Basis:** on 2026-12-01, the project owner confirmed that Driving Licence is accepted for domestic Digi Yatra registration and travel. They had checked with the office and independently online. No approver name, public citation or government notice is claimed. This isn't an approval of any other document. The FAQ approval and manifest are unchanged.
+
+| Journey | Rule used |
+|---|---|
+| **Domestic** | Aadhaar **and** Driving Licence are supported. Aadhaar isn't the only option. Registration and verification still apply. **This rule doesn't end with the trial** |
+| **International trial** | A valid chip-enabled **Indian** ePassport and an ePassport credential are required. Aadhaar and Driving Licence can't replace them. All passenger, airline, route, airport and date conditions still apply, as do the physical passport and normal checks |
+
+- **Evidence:** the domestic rule is the FAQ's own sentence, word for word, as a separate passage that doesn't expire. The full FAQ record still expires with the trial. Outdated Aadhaar-only passages can't be used for current answers, but the rest of their documents can. No original file or hash changed.
+- **Fixed replies:** recognised questions that ask only which credentials are accepted get a fixed, cited reply without a model call. No licence formats, issuers or steps are invented. How-to, flight and child questions aren't handled this way, and neither are follow-ups about an unidentified person.
+- **Model answers:** sentences that match known patterns of wrong credential claims are removed for every provider. This can't catch every wording. Registration answers that mention only Aadhaar also say that Driving Licence is accepted.
+- **Tests:** the 12 policy questions pass in English, Hindi and Hinglish with all three mocked providers (108 combinations). All 36 wordings also pass after the trial ends, with one provider. The full credential test file has 174 tests.
+
+### 14.4 Flight safety
+
+**Set D exposed a serious bug that was also in the previous push.** When a question named two Indian cities in certain word orders, such as with the airline after the second city in Hindi or Hinglish, both could be read as departure airports. A domestic trip could then be reported as "listed". A wider test used 13 wordings on every pair of trial departure airport and other Indian airport, for both airlines. **Both the previous push and the frozen code gave a wrong "listed" answer in 2,380 of 11,830 cases. After the fix: 0.**
+
+- **Fix:** if a question names two Indian places with no foreign destination, it never gets a fixed "listed" answer, whatever the wording, unless they are plain alternatives such as "Delhi or Mumbai". The 13 wordings are now permanent tests, and the domestic test covers more than 20,000 questions.
+- **Not independently scored:** this fix came after the frozen run. If the route is unclear, the question goes to the model with the route table. **Those answers must be part of live testing.**
+- **The other counted case** asked about two flights. The reply correctly said "Yes" for the listed one and "No" for the passenger's own flight. The scorer flags any "listed" result when the expected answer is "not listed". It was frozen, so **the count stays at 2**.
+- Other flight rules, "listed doesn't mean eligible" wording, expiry from 1 January 2027 and the rule against live flight claims are still in place. New tests also cover pushy or leading wording.
+
+### 14.5 Larger mocked evaluation and e-gate
+
+| Mode | Earlier review | Now |
+|---|---|---|
+| Strict (more realistic) | 807/828 | **825/828**, 0 critical failures. The 3 misses are the Hindi photo-update question, once per provider. It also failed before |
+| Standard | 825/828 | **822/828**, 0 critical failures. The 6 misses are the English e-gate question and the Hindi DigiLocker registration question, once per provider. **The DigiLocker misses are new** |
+
+E-gate passes in strict mode. Standard mode still starts with the mock's unusable `1. [S1]` reply. The retry no longer drops the earlier evidence or lets a clearly weaker passage come before it. **E-gate stays in the live test.**
+
+### 14.6 Speed and tokens
+
+This used the earlier method, 2 × 2 measurements per question, and the approved corpus for both versions. The previous push was **measured again in the same run**, because load on this shared server changes. The benchmark now includes the search phrases. It ran on the frozen code, **before the flight fix**, which only adds simple text checks. Models were mocked.
+
+| Retrieval P50 / P95 / P99 (ms) | Previous push, same run | **New code** |
+|---|---|---|
+| **All (1,352)** (4.6 / 58 / 79 in the earlier report) | 4.2 / 46 / 55 | **7.0 / 62 / 90** |
+| FAQ (444) | 3.1 / 5.1 / 8.9 | **4.8 / 8.2 / 21** |
+| Flights (180) | 2.8 / 3.6 / 3.9 | **4.2 / 5.8 / 9.5** |
+| Follow-up (128) | 2.9 / 4.1 / 41 | **5.9 / 8.8 / 52** |
+| Official (72) | 41 / 47 / 56 | **50 / 75 / 168** |
+| Legacy (444) | 40 / 49 / 55 | **47 / 67 / 112** |
+| Multi-part (36) | 42 / 77 / 86 | **49 / 90 / 94** |
+| Unanswerable (48) | 38 / 45 / 49 | **47 / 80 / 130** |
+
+- **Retrieval is slower:** +2.8 ms at P50, **+15 ms at P95** and +35 ms at P99 overall. Unanswerable and official questions slowed the most at P95 (+35 and +28 ms). Profiling showed extra phrase matching and text normalisation, with the existing vector search still taking most of the time. No optimisation was made. Compared with the original `a81332e` code (207 / 409 / 511 ms in an earlier run), it is still much faster. P99 is noisy.
+- **Complete app response, instant mocked model (676):** 28 / 86 / 128 → **27 / 90 / 126 ms**. Average SQL queries are unchanged (4.91).
+- **Start-up and load:** loading the index takes a median of 822 ms (was 168), and building it 1,256 ms (was 430). With 1 to 50 simultaneous users, there were no failures at 17–21 requests/s (previous push: 17–26), using about 27–30 MB more memory. During an index swap, P95 rose from 0.99 to 1.53 s, and peak memory rose from 378 to 432 MB.
+
+| Estimated tokens per question (not billed usage) | Previous push | **New code** |
+|---|---|---|
+| **All: complete request** | 1,357 | **1,381 (+1.8%)** |
+| All: evidence | 279 | **317 (+14%)** |
+| FAQ / legacy / official requests | 1,541 / 1,717 / 1,362 | **1,483 / 1,789 / 1,422** |
+| Multi-part / follow-up requests | 2,105 / 1,553 | **2,179 / 1,542** |
+| Unanswerable requests | 317 | **761** (average model calls 0.17 → 0.42) |
+| Average model calls per question | 0.817 | **0.808** |
+
+**There is no token saving.** Evidence grew on purpose. The rise for unanswerable questions is a real cost: more of them now find related evidence and go to the model, which must decline. Check this in live tests.
+
+### 14.7 Final regression
+
+| Check | Earlier review | Now |
+|---|---|---|
+| Backend, offline | 1,093 | **1,330 passed**, 0 failed, 7 skipped (PostgreSQL only), 15 live tests deselected |
+| PostgreSQL 16.2 | 346 | **347 passed** |
+| Rollback drill (0004 and 0007 code against 0008) | 16/16 | **16/16**; migration 0008 is unchanged |
+| Mocked browser tests | 27/27 | **27/27**, 0 outbound attempts |
+| Ruff; frontend typecheck, lint and production build | Pass | **Pass** |
+| Corpus | 38 / 27 / 176 | **Unchanged:** the manifest, FAQ, `chunks.jsonl` and all 37 other original files; the draft is still excluded |
+
+All backend, PostgreSQL, drill and browser checks in this table were run after the flight fix. After that, only comments, docstrings and test wording that looked like private content changed. Comparing the parsed application and ingestion code showed it is **identical** to the tested version. The four affected test files were rerun (591 passed).
+
+### 14.8 Recommendation
+
+- **Don't launch to customers unsupervised.** Both accuracy targets were missed. The flight fix hasn't been tested on independent questions, and real model answers haven't been tested.
+- **Merging:** this branch is better than the previous push on the same new questions and fixes a serious flight bug. A merge is reasonable **only** after confirming that it can't start a deployment, with customer release kept as a separate decision.
+- **Next:** use real, consented and anonymised passenger questions, and have independent people write the next test. Word-based matching may be close to its limit. If accuracy stays low, approve a separate test of **semantic search** (this key can't use `embeddinggemma-2`). That would be a new cost and architecture decision, so it wasn't added here.

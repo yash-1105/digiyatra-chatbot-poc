@@ -38,7 +38,7 @@ mkdir digiyatra-chatbot-poc && tar -xzf digiyatra-chatbot-poc-<stamp>.tar.gz -C 
 | `design/dgca-reference.png` | Primary visual reference |
 | `scripts/make_transfer_package.sh` | Reproducible packaging |
 | `knowledge/approval_manifest.json` | Explicit approval list (sign-off pending) |
-| `knowledge/deploy/` (`chunks.jsonl`, `corpus.json`) | **Private deployable corpus.** Do not commit to public GitHub; upload only in a private Railway build context |
+| `knowledge/deploy/` (`chunks.jsonl`, `corpus.json` and the required `phrases.json`, which `reindex` does not create) | **Private deployable corpus.** Do not commit to public GitHub; upload only in a private Railway build context |
 | `knowledge/raw/` (37 files) | Private originals for future re-ingestion. **Keep locally only; git-ignored; never deployed** |
 | `backend/app`, `backend/ingestion`, `backend/migrations`, `backend/tests`, `backend/scripts` | Backend source, migrations, tests, start script |
 | `backend/alembic.ini`, `pyproject.toml`, `requirements.txt`, `requirements.lock`, `Dockerfile`, `.env.example` | Build and configuration |
