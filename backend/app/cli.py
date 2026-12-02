@@ -85,7 +85,7 @@ def _publication(settings):
 
 
 def cmd_index(settings) -> None:
-    from app.sync.publish import INDEX_SCHEMA, record_chunk, serving_version
+    from app.sync.publish import INDEX_SCHEMA, document_records, record_chunk, serving_version
     from app.sync.retention import is_api_derived
 
     chunks, corpus = _load_chunks(settings)
@@ -93,18 +93,19 @@ def cmd_index(settings) -> None:
     embedder, reason = choose_index_embedder(settings)
     print(f"Embedder: {embedder.describe()['name']} ({reason})")
     index = KnowledgeIndex(settings.index_dir, settings.index_table)
-    all_chunks = chunks + [record_chunk(r, i) for i, r in enumerate(records)]
+    documents = document_records(records)
+    all_chunks = chunks + [record_chunk(r, i) for i, r in enumerate(documents)]
     n = index.build(all_chunks, embedder, extra_meta={
         "embedder_reason": reason, "corpus_sha256": corpus["corpus_sha256"],
         "phrases_sha256": corpus.get("phrases_sha256"), "eligibility_sha256": corpus.get("eligibility_sha256"),
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
-        "official_records": len(records), "base_chunk_count": len(chunks),
+        "official_records": len(documents), "base_chunk_count": len(chunks),
         "serving_version": serving_version(pub, records),
         "api_derived_records": sum(map(is_api_derived, records)),
     })
     meta = index.meta()
-    print(f"Indexed {n} chunks ({len(chunks)} approved corpus + {len(records)} verified official records) "
+    print(f"Indexed {n} chunks ({len(chunks)} approved corpus + {len(documents)} verified official records) "
           f"from {meta['document_count']} documents into {settings.index_dir}")
 
 
@@ -144,10 +145,11 @@ def create_admin(
 
 def cmd_ensure_index(settings) -> int:
     """Idempotent start-up step: keep a valid index, rebuild when missing/stale. Never reads raw files."""
-    from app.sync.publish import INDEX_SCHEMA, serving_version
+    from app.sync.publish import INDEX_SCHEMA, document_records, serving_version
 
     _, corpus = _load_chunks(settings)
     pub, records = _publication(settings)
+    document_count = len(document_records(records))
     index = KnowledgeIndex(settings.index_dir, settings.index_table)
     reason = None
     if not index.exists():
@@ -166,10 +168,10 @@ def cmd_ensure_index(settings) -> int:
             reason = "index schema changed"
         elif meta.get("serving_version") != serving_version(pub, records):
             reason = "official knowledge publication or retention deadline changed"
-        elif meta.get("chunk_count") != corpus["chunk_count"] + len(records):
+        elif meta.get("chunk_count") != corpus["chunk_count"] + document_count:
             reason = "chunk count mismatch"
     if reason is None:
-        print(f"Index OK: {corpus['chunk_count']} corpus chunks + {len(records)} official records, "
+        print(f"Index OK: {corpus['chunk_count']} corpus chunks + {document_count} official records, "
               f"corpus {corpus['corpus_sha256'][:12]}… (no rebuild)")
         return 0
     print(f"Rebuilding index ({reason})")

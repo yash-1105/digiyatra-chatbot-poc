@@ -7,11 +7,12 @@ from time import perf_counter
 import pytest
 from fastapi.testclient import TestClient
 
+from app.cli import cmd_ensure_index
 from app.db.migrate import upgrade
 from app.db.models import OfficialRecord
 from app.db.session import Database
 from app.main import create_app
-from app.rag.retriever import Retriever
+from app.rag.store import KnowledgeIndex
 from app.services import aviation as answers
 from app.sync import job
 from app.sync.aviation import (
@@ -74,6 +75,7 @@ P: Provisional"""
     ("भारत में हर साल कितने घरेलू हवाई यात्री सफर करते हैं?", "passengers_carried", "domestic", "fy"),
     ("January 2025 monthly domestic passenger traffic in India", "airport_throughput", "domestic", "month"),
     ("Digi Yatra ko kitne passengers use kar chuke hain?", "dy_journeys", None, None),
+    ("Digi Yatra ko kitne log use kar chuke hain?", "dy_users", None, None),
     ("How many operational airports are there in India?", "operational_airports", None, None),
     ("How has Indian aviation grown over the past five years?", "airport_throughput", None, "fy"),
 ])
@@ -93,7 +95,7 @@ def test_passenger_and_unrelated_questions_stay_on_original_route(question):
     assert answers.parse(question) is None
 
 
-def test_statistics_review_revision_release_and_provider_shared_route(tmp_path, monkeypatch):
+def test_statistics_review_revision_release_and_provider_shared_route(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(answers, "india_today", lambda: date(2026, 12, 2))
     settings = make_settings(tmp_path, official_knowledge_serving_enabled=True, knowledge_auto_publish_enabled=False)
     upgrade(settings.database_url)
@@ -127,8 +129,15 @@ def test_statistics_review_revision_release_and_provider_shared_route(tmp_path, 
     index = build_index(settings, tmp_path / "stats", loaded, meta, publication_records(db, pub), pub)
     assert index.meta()["chunk_count"] == len(loaded) and pub.record_count == 6
 
+    assert cmd_ensure_index(settings) == 0
+    startup_index = KnowledgeIndex(settings.index_dir, settings.index_table)
+    assert startup_index.meta()["chunk_count"] == len(loaded)
+    assert startup_index.meta()["publication_id"] == pub.id
+    assert cmd_ensure_index(settings) == 0
+    assert "(no rebuild)" in capsys.readouterr().out
+
     price = FakeSarvam()
-    application = create_app(settings, llm=price.client(), retriever=Retriever(index, index.load_embedder()))
+    application = create_app(settings, llm=price.client())
 
     def ask(client, message, provider="sarvam", locale="en"):
         response = client.post("/api/v1/chat", json={"message": message, "conversation_id": "aviation-test",

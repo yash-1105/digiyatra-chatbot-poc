@@ -110,7 +110,7 @@ def parse(question: str, prior: Query | None = None) -> Query | None:
     if re.search(_DY, q) and re.search(_COUNT + r"|adoption|downloads|journeys|users|milestone|processing time|कवरेज", q):
         if re.search(r"download|डाउनलोड", q):
             metric = "dy_downloads"
-        elif re.search(r"registered users|user base|users|उपयोगकर्ता", q):
+        elif re.search(r"registered users|user base|users|how many people|kitne log|कितने लोग|उपयोगकर्ता", q):
             metric = "dy_users"
         elif re.search(r"airport|हवाई अड्ड", q) and not re.search(r"list|which|terminal|कौन", q):
             metric = "dy_planned_airports" if re.search(r"planned|expansion|प्रस्तावित|विस्तार", q) else "dy_airports"
