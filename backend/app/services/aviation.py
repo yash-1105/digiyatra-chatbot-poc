@@ -13,6 +13,7 @@ from app.db.models import KnowledgePublication, OfficialRecord
 from app.rag.clock import india_today
 from app.rag.multilingual import digits
 from app.schemas.chat import Source
+from app.services.numbers import plain, quantity, requested_scale
 from app.sync.aviation import METRICS, STAT, financial_year, month_period
 from app.sync.extract import EN_MONTHS, HI_MONTHS
 
@@ -192,18 +193,46 @@ def _source(i: int, row: OfficialRecord) -> Source:
                   published_on=row.published_on)
 
 
-def _shown(d, hi=False):
+def _shown(d, hi=False, scale=None):
     qualifier = d["qualifier"]
     unit = d["reported_unit"]
-    if hi:
-        qualifier = {"more than": "से अधिक", "approximately": "लगभग", "at least": "कम से कम"}.get(qualifier, qualifier)
-        unit = {"lakh": "लाख", "crore": "करोड़", "million": "मिलियन", "billion": "अरब",
-                "percent": "%", "second": "सेकंड", "number": ""}.get(unit, unit)
+    value = Decimal(d["value"])
+    if unit == "percent":
+        shown = f"{plain(value)}%"
+    elif unit == "second":
+        shown = f"{plain(value)} {'सेकंड' if hi else 'seconds'}"
     else:
-        unit = {"number": "", "second": "seconds", "percent": "%"}.get(unit, unit)
-    if hi and qualifier == "से अधिक":
-        return " ".join(x for x in (d["reported_value"], unit, qualifier) if x)
-    return " ".join(x for x in (qualifier, d["reported_value"], unit) if x)
+        shown = quantity(value, hi=hi, scale=scale, exact=unit == "number")
+    if hi:
+        if qualifier == "more than":
+            return f"{shown} से अधिक"
+        qualifier = {"approximately": "लगभग", "at least": "कम से कम", "provisional": "अनंतिम"}.get(qualifier, qualifier)
+    return f"{qualifier} {shown}" if qualifier else shown
+
+
+def _statement(d, hi, scale):
+    period, shown = _period_label(d), _shown(d, hi, scale)
+    if d["series"] == "moca_international_carried":
+        return (
+            f"{period} में भारतीय और विदेशी अनुसूचित एयरलाइनों ने भारत आने-जाने वाले **{shown} अंतरराष्ट्रीय यात्रियों** को यात्रा कराई [1]। "
+            "इसमें भारत आने और भारत से जाने वाले दोनों यात्री शामिल हैं।"
+            if hi else
+            f"During {period}, scheduled Indian and foreign airlines carried **{shown} international passengers** "
+            "on routes to and from India [1]. The figure includes both directions."
+        )
+    if d["series"] == "moca_domestic_carried":
+        return (f"{period} में अनुसूचित घरेलू एयरलाइनों ने **{shown} यात्रियों** को यात्रा कराई [1]।" if hi else
+                f"During {period}, scheduled domestic airlines in India carried **{shown} passengers** [1].")
+    label = METRICS[d["metric"]][int(hi)]
+    scope = {"domestic": "घरेलू" if hi else "domestic", "international": "अंतरराष्ट्रीय" if hi else "international"}.get(d["scope"], "")
+    subject = " · ".join(filter(None, (scope, d["airport"] or d["airline"])))
+    description = f"{label} ({subject})" if subject else label
+    if d["period_type"] in ("as_of", "reported_year", "reported_month"):
+        when = f"{period} तक" if hi else f"As of {period}"
+    else:
+        when = f"{period} में" if hi else f"In {period}"
+    return (f"{when} {description} का आधिकारिक आंकड़ा **{shown}** था [1]।" if hi else
+            f"{when}, the official figure for {description.lower() if not subject else description} was **{shown}** [1].") + f"\n\n{d['definition']}"
 
 
 def _published(db, record_type, metric=None):
@@ -246,6 +275,7 @@ def _closest(query, series):
 
 def answer(db, query: Query, question: str, locale: str) -> tuple[str, list[Source]] | None:
     hi = locale == "hi"
+    scale = requested_scale(question)
     if query.metric == "initiative":
         rows = _published(db, "aviation_info")
         wanted = {"regional": "regional", "udan": "regional", "उड़ान": "regional", "legislation": "legislation",
@@ -258,7 +288,7 @@ def answer(db, query: Query, question: str, locale: str) -> tuple[str, list[Sour
         return text, [_source(i, r) for i, r in enumerate(rows, 1)]
     rows = _published(db, STAT, query.metric)
     if query.ranking:
-        return _ranking(query, rows, hi)
+        return _ranking(query, rows, hi, scale)
     series = _select(query, rows)
     if not series:
         return None
@@ -285,20 +315,17 @@ def answer(db, query: Query, question: str, locale: str) -> tuple[str, list[Sour
         if missing:
             lead = ("मांगी गई अवधि का आंकड़ा उपलब्ध नहीं है। " if hi else "The requested period is unavailable. ") + lead
         return (f"**{lead}** · {_period_label(d)} [1]\n\n" + "\n".join(
-            f"- {item['airline']}: {_shown(item, hi)}" for _, item in shares), [_source(1, row)])
+            f"- {item['airline']}: {_shown(item, hi, scale)}" for _, item in shares), [_source(1, row)])
     conflicts = {(x["series"], x["value"], x["qualifier"]) for _, x in same}
     if len(conflicts) > 1:
         lead = "सरकारी स्रोत अलग आंकड़े या परिभाषाएँ देते हैं।" if hi else "Official sources report differing figures or definitions."
         same = same[:5]
-        return (lead + "\n\n" + "\n".join(f"- {_shown(x, hi)} · {_period_label(x)} · {x['definition']} [{i}]"
+        return (lead + "\n\n" + "\n".join(f"- {_shown(x, hi, scale)} · {_period_label(x)} · {x['definition']} [{i}]"
                                              for i, (_, x) in enumerate(same, 1)),
                 [_source(i, r) for i, (r, _) in enumerate(same, 1)])
-    label = METRICS[query.metric][int(hi)]
-    scope = {"domestic": "घरेलू" if hi else "domestic", "international": "अंतरराष्ट्रीय" if hi else "international"}.get(d["scope"], "")
     prefix = "मांगी गई अवधि का प्रकाशित आंकड़ा उपलब्ध नहीं है। निकटतम उपलब्ध अवधि" if hi else "No approved figure is available for the requested period. Closest available period"
-    intro = (prefix + f" **{_period_label(d)}**.\n\n") if missing else ""
-    answer_text = f"{intro}**{label}** ({' · '.join(filter(None, (scope, d['airport'] or d['airline'], _period_label(d))))}) — **{_shown(d, hi)}** [1]."
-    answer_text += f"\n\n{d['definition']}"
+    intro = (prefix + f" {_period_label(d)}.\n\n") if missing else ""
+    answer_text = intro + _statement(d, hi, scale)
     if query.end is None:
         answer_text += "\n\nयह नवीनतम अनुमोदित रिपोर्टिंग अवधि है।" if hi else "\n\nThis is the latest approved reporting period for this series."
     if query.growth and not missing:
@@ -312,17 +339,20 @@ def answer(db, query: Query, question: str, locale: str) -> tuple[str, list[Sour
             pct = (delta * 100 / old_value).quantize(Decimal("0.01")) if old_value else None
             label = "तुलना" if hi else "Comparison"
             if d["unit"] == "%":
-                change = f"{delta:+f} {'प्रतिशत अंक' if hi else 'percentage points'}"
+                change = f"{'+' if delta > 0 else ''}{plain(delta)} {'प्रतिशत अंक' if hi else 'percentage points'}"
             else:
-                change = f"{delta:+,f} {d['unit']}" + (f" ({pct:+f}%)" if pct is not None else "")
-            return (answer_text + f"\n\n{label} — {_period_label(old)}: {_shown(old, hi)} [2]. {change}.",
+                unit = {"passengers": "यात्री", "passenger movements": "यात्री आवागमन"}.get(d["unit"], d["unit"]) if hi else d["unit"]
+                signed = "+" if delta > 0 else ""
+                amount = quantity(delta, hi=hi, scale=scale, exact=d["reported_unit"] == "number")
+                change = f"{signed}{amount} {unit}" + (f" ({pct:+f}%)" if pct is not None else "")
+            return (answer_text + f"\n\n{label} — {_period_label(old)}: {_shown(old, hi, scale)} [2]. {change}.",
                     [_source(1, row), _source(2, earlier)])
         answer_text += "\n\nतुलना के लिए समान परिभाषा वाला आंकड़ा उपलब्ध नहीं है।" if hi else (
             "\n\nA comparable prior observation with exact, unqualified values is unavailable.")
     return answer_text, [_source(1, row)]
 
 
-def _ranking(query, rows, hi):
+def _ranking(query, rows, hi, scale):
     found = {}
     for row in rows:
         d = (row.media or {}).get("observation", {})
@@ -341,5 +371,5 @@ def _ranking(query, rows, hi):
     picked = [parts[scope] for scope in sorted(needed)]
     source = picked[0][0]
     lead = "प्रकाशित तालिका में तुलना किए गए हवाई अड्डों में" if hi else "Among the individual airports compared in the published table"
-    return (f"{lead}, **{airport}** — **{value:,.0f}** {'यात्री आवागमन' if hi else 'passenger movements'} "
+    return (f"{lead}, **{airport}** — **{quantity(value, hi=hi, scale=scale, exact=True)}** {'यात्री आवागमन' if hi else 'passenger movements'} "
             f"({_period_label(picked[0][1])}) [1].", [_source(1, source)])

@@ -2,6 +2,7 @@
 
 import { AlertCircle, FlaskConical, Info, RotateCw } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { AssistantMarkdown } from "./AssistantMarkdown";
 import { FeedbackControls } from "./FeedbackControls";
 import { useChatText } from "./chat-language";
 import { RichText } from "./RichText";
@@ -60,16 +61,14 @@ export function MessageBubble({ message, canRetry, onRetry, onFeedback }: Props)
   );
   return (
     <div className="flex flex-col items-start animate-fade-in">
-      <div className="max-w-[90%] rounded-2xl rounded-bl-sm border border-line-soft bg-surface px-3.5 py-2.5 text-[0.92rem] leading-relaxed text-ink shadow-card">
+      <div className="min-w-0 max-w-[90%] rounded-2xl rounded-bl-sm border border-line-soft bg-surface px-3.5 py-2.5 text-[0.92rem] leading-relaxed text-ink shadow-card">
         <span className="sr-only">{t.assistant} </span>
         {isMock ? (
           <span className="mb-1.5 inline-flex items-center gap-1 rounded bg-warning-soft px-1.5 py-0.5 text-[0.65rem] font-semibold uppercase tracking-wide text-warning">
             <FlaskConical aria-hidden="true" className="h-3 w-3" /> Mock response · not AI
           </span>
         ) : null}
-        <div>
-          <RichText text={message.content} />
-        </div>
+        <AssistantMarkdown text={message.content} />
         {notices.length > 0 ? (
           <ul className="mt-2 space-y-1">
             {notices.map((n) => (

@@ -14,6 +14,7 @@ from app.db.session import Database
 from app.main import create_app
 from app.rag.store import KnowledgeIndex
 from app.services import aviation as answers
+from app.services.numbers import indian_group, quantity, requested_scale
 from app.sync import job
 from app.sync.aviation import (
     DOMESTIC,
@@ -152,35 +153,42 @@ def test_statistics_review_revision_release_and_provider_shared_route(tmp_path, 
             resp = ask(client, "How many domestic passengers travelled in India in FY 2024–25?", provider)
             elapsed.append((perf_counter() - start) * 1000)
             assert resp["status"] == "answered" and resp["provider"] == provider and resp["model"] is None
-            assert "165.5 million" in resp["answer"]
+            assert "16.55 crore" in resp["answer"]
             assert resp["sources"][0]["url"] == SPEC.url
-        resp = ask(client, "What about international passengers?")
+        resp = ask(client, "How many international passengers travelled from India in a year?")
+        assert "**7.414 crore international passengers**" in resp["answer"]
+        assert "FY 2024–25" in resp["answer"] and "both directions" in resp["answer"]
+        assert resp["sources"][0]["url"] == SPEC.url and resp["model"] is None
+        resp = ask(client, "How many international passengers travelled from India in a year? Give it in millions.")
         assert "74.14 million" in resp["answer"]
+        resp = ask(client, "How many domestic passengers travelled in India in FY 2024–25?")
+        resp = ask(client, "What about international passengers?")
+        assert "7.414 crore" in resp["answer"]
         resp = ask(client, "And the previous year?")
-        assert "66.8 million" in resp["answer"]
+        assert "6.68 crore" in resp["answer"]
         resp = ask(client, "How much did that increase?")
-        assert "66.8 million" in resp["answer"] and "+10.99%" in resp["answer"]
+        assert "6.68 crore" in resp["answer"] and "+10.99%" in resp["answer"]
         resp = ask(client, "भारत में वित्तीय वर्ष २०२४–२५ में घरेलू यात्री कितने थे?", locale="hi")
-        assert "165.5 मिलियन" in resp["answer"]
+        assert "16.55 करोड़" in resp["answer"]
         resp = ask(client, "How much did international passenger traffic grow in India in FY 2024–25?")
-        assert "66.8 million" in resp["answer"] and "+10.99%" in resp["answer"]
+        assert "6.68 crore" in resp["answer"] and "+10.99%" in resp["answer"]
         resp = ask(client, "How many domestic passengers travelled in India in calendar year 2024?")
         assert resp["status"] == "insufficient_evidence"
         resp = ask(client, "How many domestic passengers travelled in India in FY 2025–26?")
         assert "Closest available period" in resp["answer"]
-        assert "165.5 million" in resp["answer"]
+        assert "16.55 crore" in resp["answer"]
     assert not price.requests
     print("Isolated HTTP deterministic response latencies in milliseconds:", [round(t, 1) for t in elapsed])
 
     assert collect(PERFORMANCE.replace("165.5", "165.6")).stats.updated_records == 1
     text, _ = answers.answer(db, parent, "", "en")
-    assert "165.5 million" in text
+    assert "16.55 crore" in text
     with db.session() as session:
         revised = session.query(OfficialRecord).filter_by(status="pending_review").one()
     job.review_record(db, revised.id, "verified", "Synthetic Reviewer")
-    assert answers.answer(db, parent, "", "en")[0].find("165.5") == -1  # superseded row withheld
+    assert answers.answer(db, parent, "", "en")[0].find("16.55") == -1  # superseded row withheld
     assert job.SyncJob(settings, db).run(publish_only=True) == 0
-    assert "165.6 million" in answers.answer(db, parent, "", "en")[0]
+    assert "16.56 crore" in answers.answer(db, parent, "", "en")[0]
 
 
 def test_comparison_scopes_are_distinct():
@@ -190,3 +198,29 @@ def test_comparison_scopes_are_distinct():
                     series="carrier", definition=INTERNATIONAL, table="sample", period_type="fy")
     assert a.record_key != b.record_key and a.content_hash != b.content_hash
     assert len(extract_html(SPEC, PERFORMANCE.encode())) == 6
+
+
+@pytest.mark.parametrize(("amount", "expected"), [
+    ("100000", "1 lakh"), ("1000000", "10 lakh"), ("10000000", "1 crore"),
+    ("74140000", "7.414 crore"), ("165500000", "16.55 crore"),
+    ("1000000000", "100 crore"), ("-7340000", "-73.4 lakh"), ("2345", "2,345"),
+])
+def test_display_quantity(amount, expected):
+    value = Decimal(amount)
+    assert quantity(value) == expected
+    number, _, unit = expected.partition(" ")
+    scale = {"lakh": 100_000, "crore": 10_000_000}.get(unit, 1)
+    assert Decimal(number.replace(",", "")) * scale == value
+
+
+def test_numeric_unit_preferences_and_qualifiers():
+    assert indian_group(Decimal("30874472")) == "3,08,74,472"
+    assert quantity(Decimal("30874472"), exact=True) == "3,08,74,472"
+    assert quantity(Decimal("74140000"), scale=requested_scale("Show it in millions.")) == "74.14 million"
+    assert quantity(Decimal("74140000"), hi=True) == "7.414 करोड़"
+    data = {"value": "110000000", "reported_unit": "million", "qualifier": "more than"}
+    assert answers._shown(data) == "more than 11 crore"
+    assert answers._shown(data, True) == "11 करोड़ से अधिक"
+    assert answers._shown({**data, "qualifier": "approximately"}) == "approximately 11 crore"
+    assert answers._shown({**data, "qualifier": "at least"}) == "at least 11 crore"
+    assert answers._shown({"value": "55.70", "reported_unit": "percent", "qualifier": ""}) == "55.7%"
