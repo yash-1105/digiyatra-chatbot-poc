@@ -177,7 +177,8 @@ def create_app(
         knowledge = Knowledge(app.state.db) if migrated and settings.knowledge_enrichment_enabled else None
         app.state.chat_service = ChatService(
             ChatDeps(settings, retriever, app.state.llm, ConversationStore(), _conflict_guidance(settings),
-                     analytics=app.state.analytics, providers=app.state.providers, usage=app.state.ai_usage, faqs=reviewed_faqs, knowledge=knowledge)
+                     analytics=app.state.analytics, providers=app.state.providers, usage=app.state.ai_usage, faqs=reviewed_faqs, knowledge=knowledge,
+                     aviation_db=app.state.db if settings.official_knowledge_serving_enabled and migrated else None)
         )
         log.info("Knowledge index loaded: %d approved chunks", retriever.chunk_count)
         app.state.published_knowledge = None

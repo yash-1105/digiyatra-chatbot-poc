@@ -103,6 +103,8 @@ def _page(rec: OfficialRecord) -> int | None:
 
 
 def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
+    from app.sync.aviation import STAT
+
     with db.session() as s:
         recs = list(s.scalars(select(OfficialRecord).where(OfficialRecord.status.in_(("pending_review", "conflict")))
                               .order_by(OfficialRecord.source_id, OfficialRecord.id)))
@@ -114,6 +116,13 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
     groups = []
     for sid, rows in by_source.items():
         src = sources.get(sid)
+        statistical = defaultdict(list)
+        for r in rows:
+            if r.record_type == STAT and (observation := (r.media or {}).get("observation")):
+                key = (observation["metric"], observation["series"], observation["scope"],
+                       observation["period_type"], observation["table"])
+                statistical[key].append(r)
+        rows = [r for r in rows if r.record_type != STAT]
         if src is not None and src.source_type == "pdf":
             # Fixed 10-page windows keep a long document to a handful of decisions.
             windows: dict[int, list[OfficialRecord]] = defaultdict(list)
@@ -121,16 +130,20 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
                 windows[((_page(r) or 1) - 1) // 10].append(r)
             parts = [windows[k] for k in sorted(windows)]
         else:
-            parts = [rows]
+            parts = [rows] if rows else []
+        parts += list(statistical.values())
         for part in parts:
             # Review files outlive database clean-up, so they hold record IDs only for YouTube API data.
             api = is_api_derived(part[0])
             text = "" if api else "\n".join(filter(None, [*(r.question or "" for r in part), *(r.body for r in part)]))
             label, p, t = relevance(text)
+            stat = part[0].record_type == STAT
+            observation = part[0].media["observation"] if stat else None
             pages = [n for r in part if (n := _page(r))]
             groups.append({
                 "source_id": sid, "url": src.canonical_url if api and src else part[0].url, "organization": part[0].organization,
-                "title": "YouTube videos (read the metadata with sync-pending)" if api else part[0].title,
+                "title": (f"{part[0].title} · {observation['scope']} · {observation['period_type']}" if stat else
+                          "YouTube videos (read the metadata with sync-pending)" if api else part[0].title),
                 "topic": part[0].topic, "risk": part[0].risk, "language": part[0].language,
                 "authority": part[0].authority, "published_on": None if api else part[0].published_on,
                 "effective_from": part[0].effective_from, "expires_on": part[0].expires_on,
@@ -139,11 +152,11 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
                 "record_hashes": {str(r.id): r.content_hash for r in part},
                 "statuses": sorted({r.status for r in part}),
                 "flags": sorted({x.strip() for r in part for x in (r.review_reason or "").split(";") if x.strip()}),
-                "relevance": {"label": label, "passenger_terms": p, "technical_terms": t},
-                "claims": claims(text),
-                "conflicts": _conflicts(facts(text), refs),
+                "relevance": {"label": "structured statistic" if stat else label, "passenger_terms": p, "technical_terms": t},
+                "claims": [r.body for r in part] if stat else claims(text),
+                "conflicts": [] if stat else _conflicts(facts(text), refs),
                 "chars": len(text),
-                "low_relevance_ids": [r.id for r in part if relevance(r.body)[0] == "low"] if len(part) > 1 and not api else [],
+                "low_relevance_ids": [r.id for r in part if relevance(r.body)[0] == "low"] if len(part) > 1 and not (api or stat) else [],
             })
     for i, g in enumerate(sorted(groups, key=lambda g: (g["source_id"], g["record_ids"][0])), 1):
         g["group_id"] = f"G{i:03d}"
@@ -152,6 +165,8 @@ def build_groups(db: Database, corpus_dir: Path) -> list[dict]:
 
 def _suggest(g: dict) -> str:
     """A non-binding triage hint for the reviewer (never applied automatically)."""
+    if g["relevance"]["label"] == "structured statistic":
+        return "check reporting periods, definitions and numbers against the cited source; approve as a group if correct"
     if g["relevance"]["label"] == "low":
         return "likely reject (low passenger relevance)"
     if g["low_relevance_ids"]:

@@ -784,8 +784,8 @@ class Retriever:
             if i is None:
                 continue  # not approved / not in memory
             c = self._chunks[i]
-            if c.get("record_type") == "video":
-                continue  # metadata-only: recommended separately, never answer evidence
+            if c.get("record_type") == "video" or c.get("source_kind") == "aviation_info":
+                continue  # Video links and aviation initiatives have dedicated opt-in routes.
             if (tier_of(c) not in tiers_allowed or _lapsed(c) or c.get("current_use") == "excluded"
                     or (not archive and self._blocked(c, facet))):
                 continue

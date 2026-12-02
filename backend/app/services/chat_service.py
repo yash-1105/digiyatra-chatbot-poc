@@ -14,7 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.clients.base import ChatClient, ProviderError
 from app.config import Settings
-from app.db.session import utcnow
+from app.db.session import Database, utcnow
 from app.rag import credentials
 from app.rag.multilingual import concepts
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, connectivity_claim, normalize_query, pricing_claim, query_intent
@@ -23,6 +23,7 @@ from app.rag.tiers import COVERED, PHRASE_ON_TOPIC, asks_extension, mentions_aft
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 from app.security.grounding import ground_answer
 from app.security.guardrails import DOMAIN_TERMS, assess_input, check_output, pii_notice
+from app.services import aviation
 from app.services.analytics import AnalyticsService
 from app.services.answering import (
     general_system_prompt,
@@ -168,6 +169,7 @@ class ChatDeps:
     faqs: ReviewedFAQs | None = field(default=None)
     knowledge: Knowledge | None = field(default=None)
     track_gaps: bool = True
+    aviation_db: Database | None = None
 
 
 def _is_follow_up(text: str) -> bool:
@@ -618,6 +620,28 @@ class ChatService:
         if real_time or gate_status:
             reason = "live_operation_request"
             return done(self._response(req, MSG_LIVE, "live_status", notices=notices))
+        if self.d.aviation_db is not None and not (a.pii_types or a.action_request):
+            query = aviation.resolve(question, [turn.content for turn in history if turn.role == "user"])
+            if query:
+                reason = "published_aviation_statistics"
+                result = None
+                try:
+                    with anyio.move_on_after(0.35):
+                        result = await anyio.to_thread.run_sync(aviation.answer, self.d.aviation_db, query, question,
+                                                               req.locale, abandon_on_cancel=True)
+                except Exception as exc:
+                    log.warning("aviation statistics unavailable error=%s", type(exc).__name__)
+                if result:
+                    text, sources = result
+                    self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                    return done(self._response(req, text, "answered", sources=sources, notices=notices))
+                # Retain the user's metric for the next follow-up without inventing a value.
+                text = ("इस माप और अवधि के लिए कोई अनुमोदित आधिकारिक आंकड़ा उपलब्ध नहीं है।"
+                        if req.locale == "hi" else "No approved official figure is available for that measure and period.")
+                self.d.conversations.append(req.conversation_id, question, text)
+                response = self._response(req, text, "insufficient_evidence", notices=notices)
+                response.answer = text
+                return done(response)
         supplemental = None
         expired = None
         general = general_topic(question, qwen=req.provider == "novita") if s.general_knowledge_enabled and not a.pii_types else None

@@ -27,6 +27,7 @@ from app.rag.embeddings import LexicalEmbedder
 from app.rag.multilingual import normalize_question
 from app.rag.store import META_FILE, OFFICIAL, KnowledgeIndex
 from app.sync import retention
+from app.sync.aviation import STAT
 
 log = logging.getLogger(__name__)
 
@@ -129,14 +130,15 @@ def serving_version(pub: KnowledgePublication | None, records: list[OfficialReco
 def build_index(settings, index_dir: Path, base_chunks: list[dict], corpus: dict,
                 records: list[OfficialRecord], pub: KnowledgePublication | None) -> KnowledgeIndex:
     """Build base corpus + published records into ``index_dir`` and validate the result."""
-    chunks = list(base_chunks) + [record_chunk(r, i) for i, r in enumerate(records)]
+    document_records = [r for r in records if r.record_type != STAT]
+    chunks = list(base_chunks) + [record_chunk(r, i) for i, r in enumerate(document_records)]
     index = KnowledgeIndex(index_dir, settings.index_table)
     index.build(chunks, LexicalEmbedder(), extra_meta={
         "embedder_reason": "lexical (official publication build)", "corpus_sha256": corpus["corpus_sha256"],
         "phrases_sha256": corpus.get("phrases_sha256"), "eligibility_sha256": corpus.get("eligibility_sha256"),
         "requested_provider": settings.embedding_provider, "index_schema": INDEX_SCHEMA,
         "publication_id": pub.id if pub else None, "publication_digest": pub.digest if pub else None,
-        "official_records": len(records), "base_chunk_count": len(base_chunks),
+        "official_records": len(document_records), "base_chunk_count": len(base_chunks),
         "serving_version": serving_version(pub, records),
         "api_derived_records": sum(map(retention.is_api_derived, records)),
     })

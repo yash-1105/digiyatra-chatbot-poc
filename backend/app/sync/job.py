@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db.models import JobLease, KnowledgePublication, OfficialRecord, OfficialSource, SyncRun
 from app.db.session import Database, utcnow
+from app.sync import aviation as A
 from app.sync import extract as X
 from app.sync import policy as P
 from app.sync import retention
@@ -134,6 +135,7 @@ class RunStats:
     sources_processed: int = 0
     collected_sources: int = 0
     fetches: int = 0
+    downloaded_bytes: int = 0
     unchanged: int = 0
     not_modified: int = 0
     changed_sources: int = 0
@@ -193,6 +195,7 @@ class SyncJob:
                     self._process_due(fetcher, force)
                 finally:
                     self.stats.fetches = fetcher.stats.requests
+                    self.stats.downloaded_bytes = fetcher.stats.bytes
                     self.stats.not_modified = fetcher.stats.not_modified
                     if self._fetcher is None:
                         fetcher.close()
@@ -323,13 +326,20 @@ class SyncJob:
 
                 media.process(self, fetcher, row, spec)
                 return []
-            kind = "pdf" if spec.source_type == "pdf" else "html"
-            res = fetcher.get(row.canonical_url, kind, etag=row.etag, last_modified=row.last_modified)
+            kind = "pdf" if spec.source_type in ("pdf", "aviation_pdf") else "html"
+            adopt_pib = spec.url.rsplit("=", 1)[-1] in A.PIB_STATS
+            backfill = False
+            if adopt_pib and row.content_hash:
+                with self.db.session() as session:
+                    backfill = session.scalar(select(OfficialRecord.id).where(
+                        OfficialRecord.source_id == row.source_id, OfficialRecord.record_type == A.STAT).limit(1)) is None
+            res = fetcher.get(row.canonical_url, kind, etag=None if backfill else row.etag,
+                              last_modified=None if backfill else row.last_modified)
             if res.not_modified:
                 self._unchanged(row, 304, res.etag, res.last_modified)
                 return []
             digest = hashlib.sha256(res.body).hexdigest()
-            if digest == row.content_hash:
+            if digest == row.content_hash and not backfill:
                 self._unchanged(row, 200, res.etag, res.last_modified)
                 return []
             self._ingest(row, spec, kind, [res.body], digest, res.etag, res.last_modified)
@@ -342,11 +352,32 @@ class SyncJob:
                 etag=None, modified=None, *, capture_flags: list[str] | None = None) -> None:
         """Extract -> validate -> persist. Several bodies (operator captures of one page, e.g. one file
         per FAQ tab) are merged into one extraction before validation."""
+        if spec.source_type in ("aviation_html", "aviation_pdf"):
+            candidates = []
+            for body in bodies:
+                if kind == "html":
+                    candidates.extend(A.extract_html(spec, body))
+                else:
+                    pdf = extract_pdf(body, max_pages=self.s.sync_max_pdf_pages)
+                    if not pdf.ok:
+                        raise FetchError(f"pdf_{pdf.reason}", 200)
+                    if spec.source_id == "economic-survey-aviation":
+                        candidates.extend(A.parse_economic_survey(spec, pdf.pages))
+                    elif spec.source_id.startswith("mospi-traffic-"):
+                        candidates.extend(A.parse_mospi(spec, pdf.pages))
+            if not candidates:
+                raise FetchError("no_validated_aviation_observations", 200)
+            for c in candidates:
+                c.flags.extend(capture_flags or [])
+            self._persist(row, spec, candidates, digest, etag, modified, operator_capture=capture_flags is not None)
+            return
         ex = X.merge([self._extract(spec, kind, b) for b in bodies])
         assessment = P.assess(row.source_id, spec, ex, row.canonical_url)
         self.stats.stripped_statistics += assessment.stripped_statistics
         if not assessment.complete:
             raise FetchError(assessment.reason or "incomplete_extraction", 200)
+        if kind == "html" and spec.url.rsplit("=", 1)[-1] in A.PIB_STATS:
+            assessment.candidates.extend(A.parse_pib(spec, ex))
         if capture_flags is not None:
             for c in assessment.candidates:
                 c.flags.extend(capture_flags)
@@ -369,15 +400,23 @@ class SyncJob:
         urls: list[tuple[str, str]] = []
         pages = (row.canonical_url, *spec.discovery.pages)
         errors = []
+        conditional = spec.topic == "aviation_stats" and len(pages) == 1 and not spec.fallbacks
+        etag, modified = None, None
         for page in pages:
             candidates = (page, *spec.fallbacks) if page == row.canonical_url else (page,)
             for url in candidates:
                 try:
                     kind = "xml" if spec.source_type in ("discovery_rss", "discovery_sitemap") else "html"
-                    res = fetcher.get(url, kind)
+                    res = fetcher.get(url, kind, etag=row.etag if conditional else None,
+                                      last_modified=row.last_modified if conditional else None)
                 except FetchError as exc:
                     errors.append(exc)
                     continue
+                if res.not_modified:
+                    self._unchanged(row, 304, res.etag, res.last_modified)
+                    return []
+                if conditional:
+                    etag, modified = res.etag, res.last_modified
                 if spec.source_type == "discovery_rss":
                     urls += [(link, text) for link, text, _ in X.parse_feed(res.body)]
                 elif spec.source_type == "discovery_sitemap":
@@ -403,12 +442,16 @@ class SyncJob:
                 accepted.append(canon)
             if len(accepted) >= spec.discovery.max_children:
                 break
+        if conditional and not accepted:
+            raise FetchError("no_allowlisted_statistical_documents", 200)
         children = self._register_children(row, spec, accepted)
         digest = hashlib.sha256("\n".join(sorted(accepted)).encode()).hexdigest()
         with self.db.session() as s:
             r = s.get(OfficialSource, row.source_id)
             changed = digest != r.content_hash
             r.http_status, r.last_attempt_at, r.last_success_at = 200, utcnow(), utcnow()
+            if conditional:
+                r.etag, r.last_modified = etag, modified
             r.content_hash, r.consecutive_failures, r.failure_reason = digest, 0, None
             r.content_version += int(changed)
             r.verification_status = "discovery_ok"
@@ -426,7 +469,7 @@ class SyncJob:
                     if existing.enabled and existing.next_due_at <= now + DUE_GRACE:
                         due.append(existing.source_id)
                     continue
-                ctype = child_type(url)
+                ctype = ("aviation_pdf" if disc.child_topic == "aviation_stats" else child_type(url))
                 sid = child_id(row.source_id.split(":")[0], url)
                 s.add(OfficialSource(
                     source_id=sid, parent_id=row.source_id, canonical_url=url, organization=spec.organization if
@@ -546,9 +589,11 @@ class SyncJob:
                     seen_keys.add(c.record_key)
                     continue
                 changed = True
-                if P.is_historical(cspec, c.published_on, self.today):
+                if c.record_type != A.STAT and P.is_historical(cspec, c.published_on, self.today):
                     status, reason = "historical", "dated announcement older than the historical threshold"
                     self.stats.historical_records += 1
+                elif c.record_type == A.STAT:
+                    status, reason = "pending_review", "structured observation requires named approval"
                 else:
                     status, reason = P.review_decision(cspec, c, first_version=prev is None,
                                                        auto_publish=self.s.knowledge_auto_publish_enabled and not operator_capture,
@@ -591,7 +636,9 @@ class SyncJob:
                     if status == "verified":
                         prev.status = "superseded"
             # Withdrawn content: only when the new extraction is complete and not suspiciously small.
-            active_keys = {k for k, r in latest.items() if r.status in ("verified", "pending_review", "conflict")}
+            # Rolling dashboards no longer show earlier periods. Their absence is not a correction.
+            active_keys = {k for k, r in latest.items() if r.record_type != A.STAT
+                           and r.status in ("verified", "pending_review", "conflict")}
             missing = active_keys - seen_keys - (keep_keys or set())
             if missing and replace_missing:
                 # A complete replacement (e.g. a corrected transcript file): older passages are superseded.
@@ -783,7 +830,7 @@ def status_report(db: Database, settings) -> dict:
                      "content_hash": (r.content_hash or "")[:12] or None, "status": r.verification_status,
                      "failures": r.consecutive_failures, "failure_reason": r.failure_reason} for r in sources],
         "recent_runs": [{"id": r.id, "status": r.status, "trigger": r.trigger, "started": r.started_at.isoformat(timespec="seconds") + "Z",
-                         **{k: r.stats.get(k) for k in ("sources_processed", "collected_sources", "fetches", "unchanged", "new_records",
+                         **{k: r.stats.get(k) for k in ("sources_processed", "collected_sources", "fetches", "downloaded_bytes", "unchanged", "new_records",
                                                         "updated_records", "pending_review", "failed_sources",
                                                         "failures", "source_warnings", "publication", "resources")}} for r in runs],
         "schedule": {"cron_utc": "30 21 * * 6", "weekly_days": settings.sync_weekly_days,

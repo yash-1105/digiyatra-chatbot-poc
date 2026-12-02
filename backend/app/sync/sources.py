@@ -22,6 +22,13 @@ ALLOWED_HOSTS = {
     "civilaviation.gov.in": "Ministry of Civil Aviation",
     "www.pib.gov.in": "Press Information Bureau",
     "pib.gov.in": "Press Information Bureau",
+    "www.aai.aero": "Airports Authority of India",
+    "aai.aero": "Airports Authority of India",
+    "www.dgca.gov.in": "Directorate General of Civil Aviation",
+    "www.indiabudget.gov.in": "Ministry of Finance",
+    "www.mospi.gov.in": "Ministry of Statistics and Programme Implementation",
+    "mospi.gov.in": "Ministry of Statistics and Programme Implementation",
+    "ipm.mospi.gov.in": "Ministry of Statistics and Programme Implementation",
     # Task 2: only the documented oEmbed endpoint is requested on youtube.com (never pages, feeds or
     # captions), and only the official Data API v3 on googleapis.com (when YOUTUBE_API_KEY is set).
     "www.youtube.com": "YouTube (Digi Yatra Foundation channel)",
@@ -37,7 +44,7 @@ WEEKLY, FORTNIGHTLY = "weekly", "fortnightly"
 
 # Source types handled by the extractor. Task 2 adds e.g. "social_post", "youtube_video".
 SOURCE_TYPES = {"html_page", "html_faq", "html_press", "pdf", "discovery_search", "discovery_rss",
-                "discovery_sitemap", "discovery_links",
+                "discovery_sitemap", "discovery_links", "aviation_html", "aviation_pdf",
                 # Task 2: one registry/scheduler for every platform (no per-platform services).
                 "youtube_channel", "transcript", "social_import", "account_registry"}
 TRUST = {"official_operator", "official_government", "official_press", "official_social"}
@@ -110,6 +117,46 @@ SOURCES: dict[str, SourceSpec] = {s.source_id: s for s in (
         fallbacks=("https://digiyatrafoundation.com/sitemap_index.xml", "https://digiyatrafoundation.com/wp-sitemap.xml"),
     ),
     # ---- Ministry of Civil Aviation (government) ------------------------------------------------
+    SourceSpec("moca-dashboard", "https://www.civilaviation.gov.in/dashboard",
+               "Ministry of Civil Aviation", "aviation_html", "en", "official_government", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("moca-performance", "https://www.civilaviation.gov.in/our-performance",
+               "Ministry of Civil Aviation", "aviation_html", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("moca-annual-reports", "https://www.civilaviation.gov.in/publication/annual-reports",
+               "Ministry of Civil Aviation", "discovery_links", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high",
+               discovery=Discovery(hosts=("www.civilaviation.gov.in",), path=r"^/sites/default/files/.*/annual-report[^/]*\.pdf$",
+                                   require_relevance=False, max_children=2, child_topic="aviation_stats")),
+    SourceSpec("dgca-aviation-statistics", "https://www.dgca.gov.in/digigov-portal/",
+               "Directorate General of Civil Aviation", "aviation_html", "en", "official_government", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("aai-traffic", "https://www.aai.aero/en/business-opportunities/aai-traffic-news",
+               "Airports Authority of India", "discovery_links", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high",
+               discovery=Discovery(hosts=("www.aai.aero", "aai.aero"),
+                                   path=r"^/sites/default/files/traffic-news/[^/]+Annex_?[123](?:_\d+)?\.pdf$",
+                                   require_relevance=False, max_children=24, child_topic="aviation_stats")),
+    SourceSpec("pib-aviation-2024", "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2089984",
+               "Press Information Bureau", "aviation_html", "en", "official_press", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("pib-dgca-traffic-2023", "https://www.pib.gov.in/PressReleasePage.aspx?PRID=1932916",
+               "Press Information Bureau", "aviation_html", "en", "official_press", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("pib-dgca-shares-2023", "https://www.pib.gov.in/PressReleasePage.aspx?PRID=1917919",
+               "Press Information Bureau", "aviation_html", "en", "official_press", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("pib-operational-airports", "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2285671",
+               "Press Information Bureau", "aviation_html", "en", "official_press", WEEKLY, "aviation_stats", "high"),
+    SourceSpec("economic-survey-aviation", "https://www.indiabudget.gov.in/economicsurvey/doc/stat/tab1.29.pdf",
+               "Ministry of Finance", "aviation_pdf", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("mospi-traffic-may-2025", "https://www.mospi.gov.in/sites/default/files/publication_reports/"
+               "Review-Report-Infrastructure-Performance-MaY%202025.pdf", "Ministry of Statistics and Programme Implementation",
+               "aviation_pdf", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("mospi-traffic-jun-2025", "https://ipm.mospi.gov.in/Content/ArchiveReport/PerformanceMonitoringReport/"
+               "2025-2026/CompleteReviewReportJune2025.pdf", "Ministry of Statistics and Programme Implementation",
+               "aviation_pdf", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("mospi-traffic-jul-2025", "https://ipm.mospi.gov.in/Content/ArchiveReport/PerformanceMonitoringReport/"
+               "2025-2026/CompleteReviewReportJuly2025.pdf", "Ministry of Statistics and Programme Implementation",
+               "aviation_pdf", "en", "official_government", FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("mospi-traffic-dec-2025", "https://ipm.mospi.gov.in/Content/PDF/Review%20Report%20Dec%2025.pdf",
+               "Ministry of Statistics and Programme Implementation", "aviation_pdf", "en", "official_government",
+               FORTNIGHTLY, "aviation_stats", "high"),
+    SourceSpec("mospi-traffic-jan-2026", "https://www.mospi.gov.in/uploads/release_calendar/1773662650212_Review_Report_Jan26.pdf",
+               "Ministry of Statistics and Programme Implementation", "aviation_pdf", "en", "official_government",
+               FORTNIGHTLY, "aviation_stats", "high"),
     SourceSpec(
         "moca-digital-initiatives", "https://www.civilaviation.gov.in/our-digital-initiatives",
         "Ministry of Civil Aviation", "html_page", "en", "official_government", FORTNIGHTLY, "general", "low",
