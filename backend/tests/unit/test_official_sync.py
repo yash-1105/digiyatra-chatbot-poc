@@ -141,6 +141,20 @@ def validator_ok(records):
     return None
 
 
+def test_collection_with_auto_publication_disabled_requires_explicit_publish(env):
+    settings, db = env
+    settings = settings.model_copy(update={"knowledge_auto_publish_enabled": False})
+    code, _ = run(settings, db, Site({MOCA: MOCA_HTML}), ["moca-digital-initiatives"])
+    assert code == 0
+    [record] = records(db, source_id="moca-digital-initiatives")
+    assert record.status == "pending_review"
+    J.review_record(db, record.id, "verified", "content reviewer")
+    code, _ = run(settings, db, Site({MOCA: MOCA_HTML}), ["moca-digital-initiatives"])
+    assert code == 0 and active_publication(db) is None
+    assert J.SyncJob(settings, db, index_validator=validator_ok).run(publish_only=True) == 0
+    assert active_publication(db).record_count == 1
+
+
 def run(settings, db, site, force, **kw):
     job = J.SyncJob(settings, db, fetcher=site.fetcher(settings), index_validator=kw.pop("validator", validator_ok), **kw)
     code = job.run(trigger="manual", force=force)

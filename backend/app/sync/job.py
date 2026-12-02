@@ -194,6 +194,9 @@ class SyncJob:
                     self.stats.not_modified = fetcher.stats.not_modified
                     if self._fetcher is None:
                         fetcher.close()
+                if not self.s.knowledge_auto_publish_enabled:
+                    status = "partial" if self.stats.failed_sources else "ok"
+                    return 0 if status == "ok" else 1
             try:
                 pub, changed = publish(self.db, self.run_id, self.index_validator)
                 self.stats.publication = {"id": pub.id if pub else None, "changed": changed,
