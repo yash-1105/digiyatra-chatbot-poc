@@ -132,6 +132,7 @@ def set_enabled(db: Database, source_id: str, enabled: bool) -> None:
 class RunStats:
     sources_due: int = 0
     sources_processed: int = 0
+    collected_sources: int = 0
     fetches: int = 0
     unchanged: int = 0
     not_modified: int = 0
@@ -150,6 +151,7 @@ class RunStats:
     gap_sources_prioritised: list = field(default_factory=list)
     videos_seen: int = 0
     failures: dict = field(default_factory=dict)
+    source_warnings: list[dict] = field(default_factory=list)
     publication: dict = field(default_factory=dict)
     resources: dict = field(default_factory=dict)
 
@@ -194,22 +196,32 @@ class SyncJob:
                     self.stats.not_modified = fetcher.stats.not_modified
                     if self._fetcher is None:
                         fetcher.close()
+                if self.stats.failed_sources or "budget_exhausted_remaining" in self.stats.failures:
+                    status = "partial" if self.stats.collected_sources else "failed"
+                else:
+                    status = "ok" if self.stats.sources_due else "no_sources_due"
                 if not self.s.knowledge_auto_publish_enabled:
-                    status = "partial" if self.stats.failed_sources else "ok"
-                    return 0 if status == "ok" else 1
+                    return int(status == "failed")
+            else:
+                status = "ok"
             try:
                 pub, changed = publish(self.db, self.run_id, self.index_validator)
                 self.stats.publication = {"id": pub.id if pub else None, "changed": changed,
                                           "records": pub.record_count if pub else 0}
-                status = "partial" if self.stats.failed_sources else "ok"
             except Exception as exc:  # noqa: BLE001 - previous publication stays active
                 self.stats.publication = {"error": type(exc).__name__, "changed": False}
                 status = "index_validation_failed"
-            return 0 if status == "ok" else 1
+            return int(status in ("failed", "index_validation_failed"))
+        except Exception as exc:
+            status = "failed"
+            self.stats.failures[type(exc).__name__] = 1
+            raise
         finally:
             stop.set()
-            self._finish(status)
-            release_lease(self.db, token)
+            try:
+                self._finish(status)
+            finally:
+                release_lease(self.db, token)
 
     def _watchdog(self, stop: threading.Event) -> None:
         # Hard stop: a hung parser or socket can never keep a paid container alive.
@@ -240,6 +252,9 @@ class SyncJob:
             with self.db.session() as s:
                 run = s.get(SyncRun, self.run_id)
                 run.status, run.finished_at, run.stats = status, utcnow(), self.stats.__dict__
+        if self.stats.failures:
+            log.warning("sync warnings status=%s failures=%s sources=%s", status, self.stats.failures,
+                        self.stats.source_warnings)
         log.info("sync finished status=%s %s", status, self.stats.resources)
 
     # ------------------------------------------------------------------ sources
@@ -292,7 +307,10 @@ class SyncJob:
             if row is None or not row.enabled:
                 continue
             self.stats.sources_processed += 1
+            prior_failures = self.stats.failed_sources
             new_children = self._process(fetcher, row)
+            if row.source_type not in ("account_registry", "social_import", "transcript") and prior_failures == self.stats.failed_sources:
+                self.stats.collected_sources += 1
             queue.extend(c for c in new_children if c not in seen)
 
     def _process(self, fetcher: SecureFetcher, row: OfficialSource) -> list[str]:
@@ -437,6 +455,16 @@ class SyncJob:
     def _failed(self, row: OfficialSource, exc: FetchError) -> None:
         self.stats.failed_sources += 1
         self.stats.failures[exc.reason] = self.stats.failures.get(exc.reason, 0) + 1
+        if exc.reason in ("disallowed_by_robots", "blocked_page_returned") or exc.status in (401, 403, 451):
+            category = "access_restriction"
+        elif exc.reason in ("dns_failure", "timeout", "job_deadline") or exc.reason.startswith("network_error:") or (
+            exc.status in (408, 429) or (exc.status is not None and exc.status >= 500)
+        ):
+            category = "temporary_failure"
+        else:
+            category = "source_failure"
+        self.stats.source_warnings.append({"source_id": row.source_id, "category": category,
+                                           "reason": exc.reason, "http_status": exc.status})
         withdraw = exc.status == 410 or (exc.status == 404 and row.consecutive_failures >= 1)
         with self.db.session() as s:
             r = s.get(OfficialSource, row.source_id)
@@ -755,9 +783,9 @@ def status_report(db: Database, settings) -> dict:
                      "content_hash": (r.content_hash or "")[:12] or None, "status": r.verification_status,
                      "failures": r.consecutive_failures, "failure_reason": r.failure_reason} for r in sources],
         "recent_runs": [{"id": r.id, "status": r.status, "trigger": r.trigger, "started": r.started_at.isoformat(timespec="seconds") + "Z",
-                         **{k: r.stats.get(k) for k in ("sources_processed", "fetches", "unchanged", "new_records",
+                         **{k: r.stats.get(k) for k in ("sources_processed", "collected_sources", "fetches", "unchanged", "new_records",
                                                         "updated_records", "pending_review", "failed_sources",
-                                                        "publication", "resources")}} for r in runs],
+                                                        "failures", "source_warnings", "publication", "resources")}} for r in runs],
         "schedule": {"cron_utc": "30 21 * * 6", "weekly_days": settings.sync_weekly_days,
                      "fortnightly_days": settings.sync_fortnightly_days},
     }

@@ -155,6 +155,66 @@ def test_collection_with_auto_publication_disabled_requires_explicit_publish(env
     assert active_publication(db).record_count == 1
 
 
+def test_collection_completion_reports_partial_failure_and_no_due(env, monkeypatch):
+    settings, db = env
+    settings = settings.model_copy(update={"knowledge_auto_publish_enabled": False})
+    official = "moca-digital-initiatives"
+    blocked = "dyf-airports-current"
+    unavailable = "moca-digital-initiatives-hi"
+    site = Site({MOCA: MOCA_HTML, MOCA_HI: (503, "unavailable", {})})
+
+    def collect(sources):
+        fetcher = site.fetcher(settings)
+        monkeypatch.setattr(fetcher, "allowed_by_robots", lambda url: url != AIRPORTS)
+        try:
+            code = J.SyncJob(settings, db, fetcher=fetcher).run(force=sources)
+        finally:
+            fetcher.close()
+        with db.session() as s:
+            assert s.get(JobLease, J.LEASE) is None
+        return code, J.status_report(db, settings)["recent_runs"][0]
+
+    code, report = collect([official, blocked, unavailable])
+    assert code == 0 and report["status"] == "partial"
+    assert report["new_records"] == report["collected_sources"] == 1
+    assert {w["source_id"]: w["category"] for w in report["source_warnings"]} == {
+        blocked: "access_restriction", unavailable: "temporary_failure",
+    }
+    assert all(source(db, sid).next_due_at <= J.utcnow() for sid in (blocked, unavailable))
+    assert sum(str(r.url) == MOCA_HI for r in site.requests) > 1  # transient failure retried
+    record_ids = [r.id for r in records(db)]
+    code, report = collect([official, blocked])
+    assert code == 0 and report["status"] == "partial" and report["unchanged"] == 1
+    assert [r.id for r in records(db)] == record_ids
+
+    code, report = collect([blocked, unavailable, "official-accounts"])
+    assert code == 1 and report["status"] == "failed" and report["collected_sources"] == 0
+    code, report = collect([official])
+    assert code == 0 and report["status"] == "ok"
+    with db.session() as s:
+        for entry in s.scalars(select(OfficialSource)):
+            entry.next_due_at = J.utcnow() + timedelta(days=7)
+    code, report = collect(None)
+    assert code == 0 and report["status"] == "no_sources_due" and report["fetches"] == 0
+    assert active_publication(db) is None
+
+
+def test_application_failure_remains_fatal_and_releases_job_lease(env, monkeypatch):
+    settings, db = env
+    job = J.SyncJob(settings, db)
+
+    def fail(*args):
+        raise RuntimeError("simulated application failure")
+
+    monkeypatch.setattr(job, "_process_due", fail)
+    with pytest.raises(RuntimeError, match="simulated application failure"):
+        job.run()
+    report = J.status_report(db, settings)["recent_runs"][0]
+    assert report["status"] == "failed" and report["failures"] == {"RuntimeError": 1}
+    with db.session() as s:
+        assert s.get(JobLease, J.LEASE) is None
+
+
 def run(settings, db, site, force, **kw):
     job = J.SyncJob(settings, db, fetcher=site.fetcher(settings), index_validator=kw.pop("validator", validator_ok), **kw)
     code = job.run(trigger="manual", force=force)
@@ -300,7 +360,7 @@ def test_initial_ingestion_review_policy_and_publication(env):
                  AIRPORTS: (403, BLOCKED_HTML, {})})
     code, job = run(settings, db, site, ["dyf-international-trial", "moca-digital-initiatives",
                                          "moca-digital-initiatives-hi", "pib-2331200", "dyf-airports-current"])
-    assert code == 1 and job.stats.failed_sources == 1  # the blocked source is NOT reported as success
+    assert code == 0 and job.stats.failed_sources == 1  # the run is partial and the blocked source is recorded
     assert source(db, "dyf-airports-current").failure_reason == "forbidden_or_waf_blocked"
     trial = records(db, source_id="dyf-international-trial")
     assert len(trial) == 4 and {r.status for r in trial} == {"pending_review"}  # high risk => human review
