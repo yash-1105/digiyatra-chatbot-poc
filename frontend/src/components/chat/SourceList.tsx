@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import { BookOpen, ChevronDown, ExternalLink, PlayCircle } from "lucide-react";
 import type { ChatSource } from "@/lib/api";
+import { isCuratedVideoUrl } from "@/lib/chat/curated-video";
 import { useChatText } from "./chat-language";
 import { cn } from "@/lib/cn";
 
@@ -17,8 +18,7 @@ export function SourceList({ sources }: { sources: ChatSource[] }) {
   const t = useChatText();
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  const video = sources.find((s) => s.sourceType === "curated_video"
-    && /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/.test(s.url ?? ""));
+  const video = sources.find((s) => s.sourceType === "curated_video" && isCuratedVideoUrl(s.url));
   const evidence = sources.filter((s) => s.sourceType !== "curated_video");
   if (!video && evidence.length === 0) return null;
 
