@@ -72,7 +72,7 @@ def make_app(job: dict, index_dir: Path, retriever=None, calls: list | None = No
     from app.security.rate_limit import RateLimiter
     from app.services.knowledge import SOURCES, Knowledge
 
-    settings = Settings(_env_file=None, SARVAM_API_KEY="sk_test_benchmark", database_url=job["database_url"],
+    settings = Settings(_env_file=None, ai_calls_per_hour=0, SARVAM_API_KEY="sk_test_benchmark", database_url=job["database_url"],
                         index_dir=index_dir, rate_limit_requests=10**6, knowledge_enrichment_enabled=True,
                         conversational_answers_enabled=True, log_level="ERROR")
     upgrade(settings.database_url)

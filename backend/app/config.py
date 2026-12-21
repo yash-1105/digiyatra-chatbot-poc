@@ -134,6 +134,8 @@ class Settings(BaseSettings):
     max_history_turns: int = 10
     rate_limit_requests: int = 20
     rate_limit_window_s: int = 60
+    # Spending guard: provider calls per hour for all visitors together (0 = no limit).
+    ai_calls_per_hour: int = Field(default=1000, ge=0)
     # Client-IP resolution for rate limiting:
     #  * TRUSTED_PROXY_HOPS=0 (default, local): trust X-Forwarded-For only when the peer is in TRUSTED_PROXIES
     #    (the Next.js proxy on localhost) and use its first entry.

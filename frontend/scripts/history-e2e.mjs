@@ -106,33 +106,37 @@ async function scenarioSet(browser, label, viewport) {
     d.body?.provider === "anthropic" && d.body?.history?.some((h) => /register/i.test(h.content)) && (await userBubbles(page).count()) === 3,
     `history=${d.body?.history?.length}`);
 
-  // E — Novita, contextual follow-up resolves to the registration video
-  await page.selectOption('select[aria-label="AI provider"]', "novita");
-  const e = await ask(page, "Can you show me a video?", requests);
-  const vid = VIDEOS.find((v) => e.text.includes(v));
-  pass(`${label}: E Novita contextual video follow-up`, e.body?.provider === "novita" && ["-nlJBCwg0nM", "y6xTGrpfAGs", "7z7iLNSkFg4"].includes(vid), `video=${vid}`);
+  try {
+    // E — Novita, contextual follow-up resolves to the registration video
+    await page.selectOption('select[aria-label="AI provider"]', "novita");
+    const e = await ask(page, "Can you show me a video?", requests);
+    const vid = VIDEOS.find((v) => e.text.includes(v));
+    pass(`${label}: E Novita contextual video follow-up`, e.body?.provider === "novita" && ["-nlJBCwg0nM", "y6xTGrpfAGs", "7z7iLNSkFg4"].includes(vid), `video=${vid}`);
 
-  // M — open official video and social links from Sources (stubbed, safe attributes)
-  const last = bubbles(page).last();
-  await last.getByRole("button", { name: /Sources|स्रोत/ }).click();
-  const link = last.locator('ol a[href*="youtube.com/watch"]').first();
-  const href = await link.getAttribute("href");
-  const rel = await link.getAttribute("rel");
-  const [popup] = await Promise.all([page.waitForEvent("popup"), link.click()]);
-  await popup.waitForURL((u) => u.href !== "about:blank", { timeout: 10000 }).catch(() => {});
-  pass(`${label}: M video link opens verified URL safely`,
-    VIDEOS.some((v) => href?.includes(v)) && rel?.includes("noopener") && popup.url() === href, href ?? "");
-  await popup.close();
-  const f = await ask(page, "Where can I follow official Digi Yatra announcements?", requests);
-  const fb = bubbles(page).last();
-  await fb.getByRole("button", { name: /Sources|स्रोत/ }).click();
-  const social = fb.locator('ol a[href^="https://x.com/"], ol a[href^="https://www.youtube.com/@"]').first();
-  const shref = await social.getAttribute("href");
-  const [p2] = await Promise.all([page.waitForEvent("popup"), social.click()]);
-  await p2.waitForURL((u) => u.href !== "about:blank", { timeout: 10000 }).catch(() => {});
-  pass(`${label}: M official channel link opens`, /^https:\/\/(x\.com\/DigiYatraOffice|www\.youtube\.com\/@DigiYatraFoundation)/.test(shref ?? "") && p2.url() === shref, shref ?? "");
-  await p2.close();
-  void f;
+    // M — open official video and social links from Sources (stubbed, safe attributes)
+    const last = bubbles(page).last();
+    await last.getByRole("button", { name: /Sources|स्रोत/ }).click();
+    const link = last.locator('ol a[href*="youtube.com/watch"]').first();
+    const href = await link.getAttribute("href");
+    const rel = await link.getAttribute("rel");
+    const [popup] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+    await popup.waitForURL((u) => u.href !== "about:blank", { timeout: 10000 }).catch(() => {});
+    pass(`${label}: M video link opens verified URL safely`,
+      VIDEOS.some((v) => href?.includes(v)) && rel?.includes("noopener") && popup.url() === href, href ?? "");
+    await popup.close();
+    const f = await ask(page, "Where can I follow official Digi Yatra announcements?", requests);
+    const fb = bubbles(page).last();
+    await fb.getByRole("button", { name: /Sources|स्रोत/ }).click();
+    const social = fb.locator('ol a[href^="https://x.com/"], ol a[href^="https://www.youtube.com/@"]').first();
+    const shref = await social.getAttribute("href");
+    const [p2] = await Promise.all([page.waitForEvent("popup"), social.click()]);
+    await p2.waitForURL((u) => u.href !== "about:blank", { timeout: 10000 }).catch(() => {});
+    pass(`${label}: M official channel link opens`, /^https:\/\/(x\.com\/DigiYatraOffice|www\.youtube\.com\/@DigiYatraFoundation)/.test(shref ?? "") && p2.url() === shref, shref ?? "");
+    await p2.close();
+    void f;
+  } catch (e) {  // keep checking the rest
+    pass(`${label}: E/M video and channel links`, false, String(e).split("\n")[0]);
+  }
 
   // F — English -> Hindi; history kept, next answer requested in Hindi
   const beforeF = await userBubbles(page).count();
@@ -141,13 +145,59 @@ async function scenarioSet(browser, label, viewport) {
   pass(`${label}: F switch to Hindi keeps conversation`, fh.body?.locale === "hi" && (await userBubbles(page).count()) === beforeF + 1);
   await page.selectOption('select[aria-label="Response language"]', "en");
 
-  // I — synthetic personal data never persisted or logged
-  await ask(page, "My Aadhaar is 4321 8765 1098 and my PNR is AB12CD, how do I register?", requests);
+  // I — personal data is refused before it is sent; the text stays in the input for editing
+  const input = page.locator('[role="dialog"] textarea');
+  const alert = page.locator("#chat-privacy");
+  const secret = "My Aadhaar is 4321 8765 1098 and my PNR is AB12CD, how do I register?";
+  const sentBefore = requests.length;
+  const usersBefore = await userBubbles(page).count();
+  await input.fill(secret);
+  await input.press("Enter");
+  await alert.waitFor();
+  const warning = await alert.innerText();
+  pass(`${label}: I personal data is not sent and the notice does not repeat it`,
+    requests.length === sentBefore && !/8765|AB12CD/.test(warning) && (await input.inputValue()) === secret && (await userBubbles(page).count()) === usersBefore);
+  if (label === "mobile") await page.screenshot({ path: `${OUT}privacy-notice-${label}.png` });
+  await page.selectOption('select[aria-label="Response language"]', "hi");
+  pass(`${label}: I notice is localised`, /निजी जानकारी/.test(await alert.innerText()));
+  await page.selectOption('select[aria-label="Response language"]', "en");
+  await input.fill("");
+  pass(`${label}: I editing clears the notice`, (await alert.count()) === 0);
+
+  // I2 — the server refuses something the browser let through: withdrawn, given back for editing, not stored
+  await page.route("**/api/v1/chat", (route) => route.fulfill({ status: 422, contentType: "application/json",
+    body: JSON.stringify({ error: { code: "personal_data_detected", message: "x" } }) }));
+  await input.fill("a marker question only the server refuses");
+  await input.press("Enter");
+  await alert.waitFor();
+  await page.unroute("**/api/v1/chat");
+  pass(`${label}: I2 server refusal withdraws the message`, (await userBubbles(page).count()) === usersBefore &&
+    (await input.inputValue()).startsWith("a marker") && !((await stored(page)) ?? "").includes("a marker"));
+  await input.fill("");
+
+  // I3 — a direct request that skips the browser's check
+  const direct = await page.evaluate(async (message) => {
+    const r = await fetch("/api/v1/chat", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message, conversation_id: "direct-e2e-0001" }) });
+    return { status: r.status, body: await r.text() };
+  }, secret);
+  pass(`${label}: I3 backend refuses a direct request`, direct.status === 422 && direct.body.includes("personal_data_detected") && !/8765|AB12CD/.test(direct.body));
+
+  // I4 — identifiers saved by an older version are replaced when history is restored, and never sent
+  await page.evaluate((k) => {
+    const s = JSON.parse(window.localStorage.getItem(k));
+    s.messages.push({ id: "old-1", role: "user", content: "my phone is 98765 43210", createdAt: Date.now() });
+    window.localStorage.setItem(k, JSON.stringify(s));
+  }, KEY);
+  await page.reload({ waitUntil: "networkidle" });
+  await openWidget(page);
+  const after = await ask(page, "How do I delete my account?", requests);
+  pass(`${label}: I4 restored history is screened`, !JSON.stringify(after.body).includes("98765") &&
+    !(await page.locator('[role="log"]').innerText()).includes("98765") && !((await stored(page)) ?? "").includes("98765"));
+
   const raw = (await stored(page)) ?? "";
-  const shown = await userBubbles(page).last().innerText();
   const logText = LOG && existsSync(LOG) ? readFileSync(LOG, "utf8") : "";
-  pass(`${label}: I personal data not stored/shown/logged`,
-    !raw.includes("8765") && !raw.includes("AB12CD") && !shown.includes("8765") && !logText.includes("8765") && !logText.includes("AB12CD"));
+  pass(`${label}: I nothing stored or logged`, !/8765|AB12CD/.test(raw) && !/8765|AB12CD/.test(logText) && (!LOG || logText.length > 0));
   pass(`${label}: no credentials/tokens in browser storage`, !/api[_-]?key|token|secret|cookie/i.test(raw));
 
   // H — expiry: messages older than 7 days are pruned on load

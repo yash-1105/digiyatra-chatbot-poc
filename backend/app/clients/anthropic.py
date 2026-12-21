@@ -59,7 +59,7 @@ class AnthropicChatClient:
             "messages": [m for m in messages if m["role"] != "system"],
         }
 
-    async def chat(self, messages: list[dict], *, session_id: str | None = None) -> ChatResult:
+    async def chat(self, messages: list[dict]) -> ChatResult:
         if not self._key:
             raise ProviderError("not_configured")
         for attempt in range(2):

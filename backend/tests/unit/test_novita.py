@@ -38,7 +38,7 @@ def request_completion(handler, **kwargs):
     async def request():
         client = NovitaChatClient(KEY, transport=httpx.MockTransport(handler), **kwargs)
         try:
-            return await client.chat(MESSAGES, session_id="do-not-forward")
+            return await client.chat(MESSAGES)
         finally:
             await client.aclose()
 

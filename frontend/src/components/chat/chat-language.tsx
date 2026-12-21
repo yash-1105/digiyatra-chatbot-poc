@@ -23,6 +23,7 @@ const labels = {
       transcript: "Video transcript", account_profile: "Official channel", primary_faq: "FAQ document" } as Record<string, string>,
     at: "at",
     you: "You said:", assistant: "Assistant said:", open: "Open Digi Yatra Assistant", closeLauncher: "Close Digi Yatra Assistant", ask: "Ask Digi Yatra Assistant",
+    personalData: "Your message seems to contain personal information, so it was not sent to the assistant or saved. Please remove details such as names, phone numbers, Aadhaar, passport or booking numbers, OTPs and passwords, then try again.",
     requestError: "The selected AI provider could not respond. Please try again shortly.",
   },
   hi: {
@@ -44,6 +45,7 @@ const labels = {
       transcript: "वीडियो ट्रांसक्रिप्ट", account_profile: "आधिकारिक चैनल", primary_faq: "एफ़एक्यू दस्तावेज़" } as Record<string, string>,
     at: "समय",
     you: "आपका सवाल:", assistant: "सहायक का जवाब:", open: "डिजी यात्रा सहायक खोलें", closeLauncher: "डिजी यात्रा सहायक बंद करें", ask: "डिजी यात्रा सहायक से पूछें",
+    personalData: "आपके संदेश में निजी जानकारी लग रही है, इसलिए इसे न तो सहायक को भेजा गया और न ही सहेजा गया। कृपया नाम, फ़ोन नंबर, आधार, पासपोर्ट या बुकिंग नंबर, ओटीपी और पासवर्ड जैसी जानकारी हटाकर फिर से पूछें।",
     requestError: "चुने गए AI प्रदाता से जवाब नहीं मिला। कृपया थोड़ी देर बाद फिर प्रयास करें।",
   },
 };

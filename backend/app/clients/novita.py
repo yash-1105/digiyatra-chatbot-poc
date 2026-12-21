@@ -50,7 +50,7 @@ class NovitaChatClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def chat(self, messages: list[dict], *, session_id: str | None = None) -> ChatResult:
+    async def chat(self, messages: list[dict]) -> ChatResult:
         if not self.configured:
             raise ProviderError("not_configured")
         try:

@@ -27,7 +27,7 @@ def svc(tmp_path) -> AnalyticsService:
 
 def rec(svc, conv, msg, at, text="How do I register with Aadhaar?", status="answered"):
     svc.record_interaction(conversation_id=conv, message_id=msg, asked_at=at, classification_text=text,
-                           answer_status=status, source_count=2, pii_detected=False, latency_ms=100)
+                           answer_status=status, source_count=2, latency_ms=100)
 
 
 def feedback_at(monkeypatch, svc, when, conv, msg, resolved):

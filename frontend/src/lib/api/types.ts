@@ -61,9 +61,6 @@ export interface ChatResponse {
   status: AnswerStatus;
   /** Safety / freshness notices to show with the answer (e.g. "don't share OTPs"). */
   notices: string[];
-  /** True when the question contained personal data; persist `redactedMessage`, never the typed text. */
-  piiRedacted?: boolean;
-  redactedMessage?: string;
   /** Provider that produced this answer (attribution kept in local history). */
   provider?: AIProvider;
 }
@@ -82,7 +79,7 @@ export interface ChatClient {
   forget(conversationId: string): Promise<void>;
 }
 
-export type ChatErrorKind = "network" | "timeout" | "server" | "rate_limited" | "bad_request" | "aborted";
+export type ChatErrorKind = "network" | "timeout" | "server" | "rate_limited" | "bad_request" | "personal_data" | "aborted";
 
 export class ChatApiError extends Error {
   constructor(
@@ -96,6 +93,6 @@ export class ChatApiError extends Error {
   }
 
   get retryable(): boolean {
-    return this.kind !== "bad_request" && this.kind !== "aborted";
+    return this.kind !== "bad_request" && this.kind !== "personal_data" && this.kind !== "aborted";
   }
 }

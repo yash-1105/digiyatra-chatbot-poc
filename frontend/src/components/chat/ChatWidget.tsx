@@ -31,7 +31,7 @@ function ChatPanel({ chat }: { chat: ReturnType<typeof useChat> }) {
   const t = useChatText();
   const [phase, setPhase] = useState<Phase>("closed");
   const [confirmClear, setConfirmClear] = useState(false);
-  const { messages, loading, send, retry, giveFeedback, clear, mode, locale, setLocale, provider, setProvider } = chat;
+  const { messages, loading, blocked, dismissBlocked, send, retry, giveFeedback, clear, mode, locale, setLocale, provider, setProvider } = chat;
   const launcherRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -241,7 +241,7 @@ function ChatPanel({ chat }: { chat: ReturnType<typeof useChat> }) {
             {loading ? <TypingIndicator /> : null}
           </div>
 
-          <ChatComposer ref={inputRef} disabled={loading} onSend={send} />
+          <ChatComposer ref={inputRef} disabled={loading} onSend={send} blocked={blocked} onEdit={dismissBlocked} />
           <p data-testid="history-note" className="border-t border-line-soft bg-surface px-3 py-1 text-[0.65rem] leading-snug text-ink-soft">
             {t.historyNote}
           </p>

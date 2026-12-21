@@ -33,7 +33,7 @@ Browser ──HTTPS──► Vercel (Next.js 15 frontend)
 - **The key stays server-side.** The Sarvam key never leaves Railway. Nothing secret is in the frontend or any `NEXT_PUBLIC_*` variable.
 
 **Request flow (chat).**
-1. Input guardrails: PII redaction; injection, secret-extraction, live-status and off-topic detection.
+1. Input guardrails: messages with personal data are rejected (see `PRIVACY_AND_GUARDRAILS_REPORT.md`); injection, secret-extraction, live-status and off-topic detection.
 2. Retrieval over **approved chunks only**: LanceDB vector + BM25, top-k 5.
 3. Sarvam-105B is prompted with the evidence wrapped as numbered, *untrusted* data.
 4. Output guardrails:
@@ -122,6 +122,7 @@ digiyatra-chatbot-poc/
 | `SARVAM_REASONING_EFFORT` | `none` | Reasoning on can exhaust `max_tokens` and return empty content (observed). |
 | `RATE_LIMIT_REQUESTS` / `_WINDOW_S` | `20` / `60` | Per client IP. |
 | `ADMIN_SESSION_TTL_MINUTES` / `_IDLE_MINUTES` | `480` / `60` | |
+| `AI_CALLS_PER_HOUR` | `1000` | Provider calls for all visitors together, per process. `0` = no limit. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` only temporarily, to verify proxy hops. |
 | `LOG_CHAT_CONTENT` | `false` | **Never** true in production. |
 
@@ -287,7 +288,7 @@ railway up .cache/railway-context --path-as-root --no-gitignore --project <proje
 | Log in, view the dashboard, click Yes on a chat answer, refresh | Resolved count +1 |
 | Cookies (DevTools) | `dy_admin_session`: HttpOnly, Secure, SameSite=Strict, on the **Vercel** domain |
 | Logout, then replay the old cookie | 401 |
-| **Proxy hops** | Set `LOG_LEVEL=DEBUG` briefly, send one chat, and check the log line `rate_limit client=<your public IP> … xff_entries=N`. If the client is not your IP, set `TRUSTED_PROXY_HOPS` to the position that is. Return to `INFO` afterwards. |
+| **Proxy hops** | Set `LOG_LEVEL=DEBUG` briefly, send one chat, and check the log line `rate_limit client=<network of your public IP, /24 or /48> … xff_entries=N`. If it is not your network, set `TRUSTED_PROXY_HOPS` to the position that is. Return to `INFO` afterwards. |
 | 21 quick chats from one browser within 60 s | The 21st returns 429 (rate limit works per real client) |
 
 The automated suites can also be run against a deployment:
@@ -308,7 +309,7 @@ The automated suites can also be run against a deployment:
 | Only approved knowledge (drafts, historical, irrelevant excluded); corpus hash and approved-only enforced at load | `ingestion/*`, `corpus.py`, `store.build` | Corpus tests |
 | Citations: valid markers, sentence-level grounding, invented numbers dropped, fabricated actions and URLs removed | `guardrails.py`, `grounding.py` | Grounding and API tests, live eval |
 | Safe fallbacks: insufficient evidence, out of scope, live status | `chat_service.py` | Tests and live eval |
-| PII redaction before the LLM; analytics store no text (topic plus allow-listed keywords only) | `guardrails.py`, `topics.py` | `test_no_sensitive_data_stored`, DB scans |
+| Personal data rejected before the LLM; analytics store no text (topic plus allow-listed keywords only) | `privacy.py`, `topics.py` | `test_privacy.py`, `test_no_sensitive_data_stored`, DB scans |
 | Input validation (Pydantic, extra fields forbidden), 16 KB body limit, per-IP rate limit (proxy-hop aware) | schemas, `body_limit.py`, `rate_limit.py` | Tests |
 | Generic error responses (no stack traces); OpenAPI/docs disabled in production; `robots.txt` disallow and `X-Robots-Tag: noindex` | `main.py`, frontend | Tests |
 | Start-up refuses insecure production config (wildcard CORS, insecure cookies, localhost/http origins, SQLite) | `config.production_problems` | Test |

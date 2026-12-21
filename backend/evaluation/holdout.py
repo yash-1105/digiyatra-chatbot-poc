@@ -84,7 +84,7 @@ class Harness:
         index = KnowledgeIndex(tmp / scenario)
         index.build(load_corpus(CORPUS, production=True)[0] + extra, LexicalEmbedder())  # approved content only
         retriever = Retriever(index, index.load_embedder())
-        settings = Settings(_env_file=None, SARVAM_API_KEY="sk_test_holdout", index_dir=tmp / scenario,
+        settings = Settings(_env_file=None, ai_calls_per_hour=0, SARVAM_API_KEY="sk_test_holdout", index_dir=tmp / scenario,
                             database_url=f"sqlite:///{tmp / (scenario + '-synthetic.db')}", rate_limit_requests=10**6,
                             knowledge_enrichment_enabled=True, conversational_answers_enabled=True, log_level="ERROR")
         upgrade(settings.database_url)

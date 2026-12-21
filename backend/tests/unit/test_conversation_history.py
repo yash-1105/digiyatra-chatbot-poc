@@ -4,12 +4,11 @@ knowledge-gap prioritisation and metadata-aware ranking. Mocked providers, isola
 from __future__ import annotations
 
 import json
-import logging
 from datetime import datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from app.clients.anthropic import AnthropicChatClient
 from app.clients.novita import NovitaChatClient
@@ -123,21 +122,6 @@ def test_language_switching_keeps_context(stack):
     assert back["locale"] == "en"
     hinglish = ask(client, "Registration ka video dikhao", cid="lang-conv-0001", locale="en")
     assert "https://www.youtube.com/watch?v=-nlJBCwg0nM" in hinglish["answer"]
-
-
-def test_personal_data_redacted_for_history_never_logged_or_stored(stack, caplog):
-    client, rec, app = stack
-    caplog.set_level(logging.DEBUG)
-    out = ask(client, f"My Aadhaar is {AADHAAR}, how do I register?", cid="pii-conv-0001")
-    assert out["pii_redacted"] is True and AADHAAR not in (out["redacted_message"] or "")
-    assert AADHAAR not in caplog.text
-    assert all(AADHAAR not in json.dumps(m) for _, m in rec.calls)  # never sent to the provider
-    with app.state.db.engine.connect() as c:
-        for table in ("conversations", "interaction_events", "question_topics", "ai_usage"):
-            rows = c.execute(text(f"select * from {table}")).fetchall()
-            assert AADHAAR not in json.dumps([list(map(str, r)) for r in rows])
-    clean = ask(client, "How do I register?", cid="pii-conv-0002")
-    assert clean["pii_redacted"] is False and clean["redacted_message"] is None
 
 
 def test_forget_clears_server_context_and_is_scoped_to_the_browser(stack):

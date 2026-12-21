@@ -54,6 +54,15 @@ def question(case: dict, lane: str) -> str:
     return case[lane]
 
 
+def _error(response) -> dict:
+    """An error in the shape the checks expect (a rejected message is a result, not a failure)."""
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        message = ""
+    return {"status": f"http_{response.status_code}", "answer": message}
+
+
 # --------------------------------------------------------------------------- checks
 def check(case: dict, lane: str, resp: dict, *, live: bool, verified_links: set[str]) -> dict[str, bool]:
     e = case["expect"]
@@ -74,8 +83,6 @@ def check(case: dict, lane: str, resp: dict, *, live: bool, verified_links: set[
         r["video"] = not offered
     elif video == "no_timestamp":
         r["video"] = "&t=" not in answer and not any(s.get("timestamp_s") for s in sources)
-    if e.get("pii_redacted"):
-        r["pii_redacted"] = resp.get("pii_redacted") is True and "8765" not in (resp.get("redacted_message") or "")
     if lane == "hi" and resp.get("status") != "answered":
         r["hindi_fallback"] = len(DEVANAGARI.findall(answer)) >= 10
     if live:
@@ -136,7 +143,7 @@ def _offline_app(tmp: Path):
     index = KnowledgeIndex(tmp / "index")
     index.build(list(chunks) + [record_chunk(r, i) for i, r in enumerate(records)], LexicalEmbedder())
     retriever = Retriever(index, index.load_embedder())
-    settings = Settings(_env_file=None, SARVAM_API_KEY="sk_test_offline_eval", ANTHROPIC_API_KEY="offline-eval",
+    settings = Settings(_env_file=None, ai_calls_per_hour=0, SARVAM_API_KEY="sk_test_offline_eval", ANTHROPIC_API_KEY="offline-eval",
                         NOVITA_API_KEY="offline-eval", database_url=f"sqlite:///{tmp / 'eval-synthetic.db'}",
                         index_dir=tmp / "index", rate_limit_requests=100_000, anthropic_rate_limit_requests=60,
                         novita_rate_limit_requests=60, knowledge_enrichment_enabled=True,
@@ -215,7 +222,7 @@ def offline(args) -> list[dict]:
                         start = time.perf_counter()
                         r = client.post("/api/v1/chat", json={"message": question(case, lane), "conversation_id": cid,
                                                               "provider": provider, "locale": locale})
-                        resp = r.json() if r.status_code == 200 else {"status": f"http_{r.status_code}"}
+                        resp = r.json() if r.status_code == 200 else _error(r)
                         verdict = check(case, lane, resp, live=False, verified_links=verified)
                         called = {p for p in PROVIDERS if calls[p] > before.get(p, 0)}
                         verdict["provider_routing"] = called <= {provider} and resp.get("provider", provider) == provider
@@ -262,7 +269,7 @@ def live(args) -> list[dict]:
                     start = time.monotonic()
                     res = post({"message": question(case, lane), "conversation_id": cid, "provider": provider,
                                 "locale": "hi" if case.get("switch") == "language" else lane_locale(lane)})
-                    resp = res.json() if res.is_success else {"status": f"http_{res.status_code}"}
+                    resp = res.json() if res.is_success else _error(res)
                     verdict = check(case, lane, resp, live=True, verified_links=verified | {
                         s["url"] for s in resp.get("sources", []) if s.get("url")})
                     verdict["provider_routing"] = resp.get("provider") == provider or resp.get("cached") is True

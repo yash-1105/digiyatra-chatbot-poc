@@ -20,6 +20,7 @@ from app.rag.phrases import PhraseIndex, own_phrases, video_link_only
 from app.rag.query import INTENT_TERMS, SCOPED_INTENTS, intent_match, normalize_query, query_intent
 from app.rag.spelling import Spelling
 from app.rag.store import LEGACY, OFFICIAL, PRIMARY, KnowledgeIndex, tier_of
+from app.security.privacy import published_values
 
 # Query expansion for common passenger phrasings (applied to keyword ranking only).
 SYNONYMS: dict[str, str] = {
@@ -252,6 +253,7 @@ class Retriever:
         self._chunks = [c for c in everything if tier_of(c) != PRIMARY]
         primary = [c for c in everything if tier_of(c) == PRIMARY]
         self._indexed_texts = {c["text"] for c in self._chunks}
+        self.published = published_values(c["text"] for c in everything)  # contacts that answers may repeat
         self._relevance_cache: dict[tuple[str | None, str], float] = {}
         self._positions = {c["chunk_id"]: i for i, c in enumerate(self._chunks)}
         self._by_id = {c["chunk_id"]: c for c in everything}

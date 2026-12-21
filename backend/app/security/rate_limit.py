@@ -1,10 +1,11 @@
-"""In-process sliding-window rate limiter keyed by client IP."""
+"""In-process sliding-window rate limiter. Client addresses are kept only as salted hashes, and only for the window."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
 import ipaddress
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -20,18 +21,28 @@ class RateLimiter:
         self.window_s = window_s
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+        self._salt = secrets.token_bytes(16)  # per process: stored keys can't be turned back into addresses
+        self._swept = time.monotonic()
+
+    def _sweep(self, now: float) -> None:
+        """Forget every client without a request inside the window."""
+        self._swept = now
+        for key in list(self._hits):
+            events = self._hits[key]
+            while events and now - events[0] > self.window_s:
+                events.popleft()
+            if not events:
+                del self._hits[key]
 
     def check(self, key: str) -> tuple[bool, int]:
         """Returns (allowed, retry_after_seconds)."""
         now = time.monotonic()
+        key = hashlib.blake2b(key.encode(), key=self._salt, digest_size=16).hexdigest()
         with self._lock:
+            if now - self._swept > self.window_s:
+                self._sweep(now)
             if key not in self._hits and len(self._hits) >= self.MAX_KEYS:
-                for old in list(self._hits):
-                    events = self._hits[old]
-                    while events and now - events[0] > self.window_s:
-                        events.popleft()
-                    if not events:
-                        del self._hits[old]
+                self._sweep(now)
                 if len(self._hits) >= self.MAX_KEYS:
                     return False, max(1, int(self.window_s))  # fail closed under identity saturation
             q = self._hits[key]
@@ -49,6 +60,15 @@ def _valid_ip(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+def masked_ip(value: str) -> str:
+    """Network part only (/24 or /48), enough to verify the proxy configuration."""
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return "-"
+    return str(ipaddress.ip_network(f"{ip}/{24 if ip.version == 4 else 48}", strict=False))
 
 
 def client_key(request: Request, trusted_proxies: list[str], hops: int = 0) -> str:

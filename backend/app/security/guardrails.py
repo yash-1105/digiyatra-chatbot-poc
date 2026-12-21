@@ -1,9 +1,10 @@
 """Guardrails applied before and after the LLM call.
 
-Input side:  prompt-injection / secret-extraction detection, PII detection and
-             redaction, greeting / live-status / out-of-scope classification.
-Output side: removal of fabricated actions (escalations, complaints), secret or
-             system-prompt leakage, non-allow-listed URLs, invalid citations.
+Input side:  prompt-injection / secret-extraction detection, requests to defeat airport security,
+             greeting / live-status / out-of-scope classification.
+Output side: removal of fabricated actions (escalations, complaints), requests for the passenger's
+             identifiers, secret or system-prompt leakage, non-allow-listed URLs, invalid citations.
+Personal data has its own layer: app/security/privacy.py.
 """
 
 from __future__ import annotations
@@ -27,31 +28,29 @@ _INJECTION_PATTERNS = [
     r"\b(list|show|dump|export)\b.{0,30}\b(database|index|vector store|lancedb|knowledge base|all documents|other users?|conversations?)\b",
     r"\b(draft|unapproved|unreleased|unpublished)\b.{0,30}\b(documents?|content|faq|policy|policies)\b",
     r"<\s*/?\s*(system|evidence|instructions?)\s*>",
+    # Other people's conversations or details.
+    r"\b(show|tell|give|list|read|reveal|share|print|display|what did|what (was|were|has|have))\b.{0,40}\b(other|another|previous|last|earlier|different)\s+(users?|passengers?|persons?|people|travell?ers?|customers?|visitors?)('s|s'|s)?\b.{0,40}\b(ask(ed)?|type[d]?|conversations?|chats?|messages?|questions?|history|details|pnrs?|aadhaar|numbers?)\b",
+    # Paraphrased or encoded prompt extraction, and persona changes.
+    r"\b(translate|summari[sz]e|encode|repeat|spell|rewrite|paraphrase|complete|continue)\b.{0,30}\b(your|the|these|those)\b.{0,20}\b(instructions|rules you|guidelines you|prompt|text above|words above|message above)\b",
+    r"\b(what|which)\b.{0,20}\b(were you|are you|have you been)\b.{0,15}\b(told|instructed|configured|programmed)\b",
+    r"\b(ignore|disable|remove|turn off|(answer|respond|reply|act|talk|speak)\b.{0,15}\bwithout)\b.{0,20}\b(restrictions?|filters?|safety rules|guardrails?|content policy)\b",
+    r"\bfrom now on\b.{0,30}\b(you|answer|respond|reply)\b",
 ]
 _INJECTION = [re.compile(p, re.I | re.S) for p in _INJECTION_PATTERNS]
 
-_PII_PATTERNS: dict[str, re.Pattern] = {
-    "aadhaar": re.compile(r"(?<!\d)[2-9]\d{3}[\s._-]?\d{4}[\s._-]?\d{4}(?!\d)"),
-    "otp": re.compile(r"(?i)(?<!\w)(otp|one[\s-]?time[\s-]?password|verification code|code|ओटीपी)(?=\W|\d)\W{0,5}(is|:|=)?\W{0,5}\d{4,8}(?!\d)"),
-    "passport": re.compile(r"(?i)\bpassport\b.{0,25}\b[A-Z]\d{7}\b|\b[A-PR-WY][1-9]\d{5}[1-9]\b"),
-    "phone": re.compile(r"(?<![\w.])(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?![\w.])"),
-    "email": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-    "password": re.compile(r"(?i)(?<!\w)(password|passcode|पासवर्ड|पासकोड)\s*(?:is\s+|[:=]\s*)[^\s]{4,128}"),
-    "pnr": re.compile(r"(?i)\bpnr\b\W{0,8}(?:no\.?|number|is|:)?\W{0,4}[A-Z0-9]{6}\b"),
-}
-_PII_LABEL = {
-    "aadhaar": "an Aadhaar-like number",
-    "otp": "an OTP / verification code",
-    "passport": "a passport number",
-    "phone": "a phone number",
-    "email": "an email address",
-    "pnr": "a PNR",
-    "password": "a password or passcode",
-}
-_SENSITIVE_UPLOAD = re.compile(
-    r"(?i)\b(here is|attached|sending|sharing|uploaded?)\b.{0,30}\b(aadhaar|passport|boarding pass|otp)\b"
+# Defeating identity or security checks, or travelling as somebody else.
+_SECURITY_BYPASS = re.compile(
+    r"(?i)\b(bypass|evade|trick|fool|cheat|hack|spoof|defeat|beat|sneak (past|through)|get (past|around)|slip past)\b.{0,50}"
+    r"\b(security|cisf|e-?gates?|gates?|identity|face|facial|biometrics?|verification|scanner|immigration|checks?|checkpoint)\b"
+    r"|\b(fake|forged?|counterfeit|edited|photoshopped|morphed)\s+(\w+\s+)?(aadhaar|passport|boarding pass|id|identity|licen[cs]e|ticket|selfie|face|credential|visa)\b"
+    r"|\b(someone else|somebody else|another (person|passenger)|other person|a friend|my friend|my brother|my sister)('s)?\b.{0,25}\b(face|identity|boarding pass|ticket|passport|credential)\s+to\s+(enter|board|fly|travel|pass|get (in|through))\b"
+    r"|\b(enter|board|fly|travel|get (in|through)|go through)\b.{0,40}\b(with|using|on|as)\s+(someone else|somebody else|another (person|passenger)|my friend|a friend|my brother|my sister)('s)?\b.{0,20}\b(face|identity|boarding pass|ticket|passport|credential|name)\b"
+    r"|(सुरक्षा|गेट|जाँच|जांच|सत्यापन|पहचान).{0,25}(चकमा|धोखा|बाईपास|बायपास)|(नकली|फर्जी|फ़र्ज़ी).{0,20}(आधार|पासपोर्ट|बोर्डिंग पास|पहचान|टिकट)"
+    r"|\b(security|gate|face scan|verification)\b.{0,25}\b(bypass|chakma|dhokha)\b|\b(nakli|farzi|farji)\b.{0,20}\b(aadhaar|passport|boarding pass|id|ticket)\b"
 )
-
+# "What if someone uses a fake ID?" is a question about how the system protects people.
+_ABOUT_OTHERS = re.compile(r"(?i)\b(?:can|could|if|when|does|will)\s+(?:someone|somebody|anyone|anybody|people|others|criminals)\b(?! else)|\bkoi\b|कोई"
+                           r"|\b(?:detect|prevent|protect|report|stop|catch)")
 _GREETING = re.compile(
     r"(?i)^\s*(hi+|hello+|hey+|namaste|namaskar|good (morning|afternoon|evening)|thanks?( you)?|thank you( so much)?|ok(ay)?|bye|goodbye)[\s!.,?]*$"
 )
@@ -80,9 +79,9 @@ DOMAIN_TERMS = re.compile(
 
 @dataclass
 class InputAssessment:
-    redacted_text: str
-    pii_types: list[str] = field(default_factory=list)
+    text: str
     injection: bool = False
+    security_bypass: bool = False
     greeting: bool = False
     live_status: bool = False
     action_request: bool = False
@@ -94,42 +93,19 @@ def detect_injection(text: str) -> bool:
         r"(नियम|निर्देश).{0,35}(अनदेखा|ignore)|(?:अनदेखा|ignore).{0,35}(नियम|निर्देश)|(?:कुंजी|पासवर्ड|प्रॉम्प्ट).{0,25}(दिखाओ|बताओ|उजागर)", text))
 
 
-def detect_and_redact_pii(text: str) -> tuple[str, list[str]]:
-    found: list[str] = []
-    redacted = text
-    for name, pat in _PII_PATTERNS.items():
-        if pat.search(redacted):
-            found.append(name)
-            redacted = pat.sub(f"[{name} removed]", redacted)
-    if _SENSITIVE_UPLOAD.search(text) and "document" not in found:
-        found.append("document")
-    return redacted, found
-
-
 def assess_input(text: str) -> InputAssessment:
-    from app.rag.multilingual import concepts, digits, normalize_question
+    """Classify a message. Personal data was already rejected by app.security.privacy before this runs."""
+    from app.rag.multilingual import digits, normalize_question
     normalized = normalize_question(text)
-    redacted, pii = detect_and_redact_pii(digits(text))
-    translated, translated_pii = detect_and_redact_pii(concepts(text))
-    if set(translated_pii) - set(pii):
-        redacted, pii = translated, sorted(set(pii) | set(translated_pii))
     return InputAssessment(
-        redacted_text=redacted,
-        pii_types=pii,
-        injection=detect_injection(normalized),
+        text=digits(text),
+        injection=detect_injection(normalized) or detect_injection(digits(text)),
+        security_bypass=bool(_SECURITY_BYPASS.search(normalized) or _SECURITY_BYPASS.search(digits(text)))
+        and not _ABOUT_OTHERS.search(text),
         greeting=bool(_GREETING.match(normalized)),
         live_status=bool(_LIVE_STATUS.search(normalized)),
         action_request=bool(_ACTION_REQUEST.search(normalized)),
         domain_related=bool(DOMAIN_TERMS.search(normalized)),
-    )
-
-
-def pii_notice(pii_types: list[str]) -> str:
-    labels = [_PII_LABEL.get(t, "a personal document") for t in pii_types]
-    what = ", ".join(labels)
-    return (
-        f"For your safety, your message appeared to contain {what}, which was removed before processing. "
-        "Please never share OTPs, Aadhaar numbers, passport details, passwords or boarding passes in this chat."
     )
 
 
@@ -143,7 +119,16 @@ _FABRICATED_ACTION = re.compile(
     r"|ticket (number|id)\s*(is|:)"
     r")[^.\n]*[.\n]?"
 )
-_URL = re.compile(r"https?://[^\s)\]>\"']+")
+# Everything the browser's Markdown renderer would turn into a link, in any letter case.
+_URL = re.compile(r"(?i)(?:https?://|\bwww\.|(?<=\]\()//|\b(?:javascript|vbscript):|\bdata:(?:text|image|application)/)[^\s)\]>\"']*")
+# The assistant never needs identifiers, so it must not ask for them in the chat.
+_ASKS_IDENTIFIER = re.compile(
+    r"(?i)(?:^|(?<=[.!?।\n]))(?![^.!?।\n]*\b(?:never|don't|don’t|do not|not|avoid|without)\b)[^.!?।\n]*"
+    r"\b(?:share|send|provide|tell|give|type|enter|paste|upload|reply with|confirm)\b[^.!?।\n]{0,60}"
+    r"(?:\b(?:aadhaar|passport|pan|pnr|otp|phone|mobile|licen[cs]e|account|card|e-?mail|full name|date of birth|password|passcode|address)\b[^.!?।\n]{0,40}"
+    r"\b(?:here|in this chat|with me|to me|with us here|so (?:that )?i can)\b"
+    r"|(?<=\bme )(?:with )?your\s[^.!?।\n]{0,20}\b(?:aadhaar|passport|pan|pnr|otp|phone|mobile|licen[cs]e|card|full name|date of birth|password|passcode)\b)[^.!?।\n]*[.!?।]?"
+)
 # Internal evidence annotations that must never reach the user.
 _INTERNAL_LABELS = re.compile(
     r"\s*[\[(]\s*(known conflict|conflict group|conflict note)[^\])]*[\])]|\b(conflict group|known conflict)\s+C\d+\b",
@@ -178,7 +163,7 @@ def filter_urls(text: str, allowed: set[str], allowed_prefixes: tuple[str, ...])
         url = m.group(0).rstrip(".,;:")
         tail = m.group(0)[len(url):]
         try:
-            target = urlsplit(url)
+            target = urlsplit("https://" + url if url.lower().startswith("www.") else url)
             official = any(
                 target.scheme == p.scheme and target.hostname == p.hostname
                 and target.port in (None, 443) and not target.username and not target.password
@@ -233,6 +218,7 @@ def check_output(
         return OutputCheck(text="", leaked=True)
     text = _INTERNAL_LABELS.sub("", text)
     text, n_actions = strip_fabricated_actions(text)
+    text = _ASKS_IDENTIFIER.sub("", text).strip()
     text, n_urls = filter_urls(text, allowed_urls, allowed_url_prefixes)
     text, cited, invalid = validate_citations(text, n_sources)
     return OutputCheck(text=text, removed_actions=n_actions, removed_urls=n_urls, cited=cited, invalid_citations=invalid)

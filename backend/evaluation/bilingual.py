@@ -75,7 +75,7 @@ def main():
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     output = folder / (args.label + ".json")
     settings = Settings(
-        _env_file=None,
+        ai_calls_per_hour=0, _env_file=None,
         SARVAM_API_KEY=variables["SARVAM_API_KEY"],
         ANTHROPIC_API_KEY=variables["ANTHROPIC_API_KEY"],
         embedding_provider="lexical",

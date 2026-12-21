@@ -4,15 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatApiError, getChatClient, type AnswerStatus, type ChatSource } from "@/lib/api";
 import type { Locale } from "@/lib/i18n/dictionary";
 import type { AIProvider } from "@/lib/api";
-import {
-  LEGACY_SESSION_KEY,
-  MAX_BYTES,
-  STORAGE_KEY,
-  persistable,
-  prune,
-  redactSensitive,
-  validMessage,
-} from "@/lib/chat/history";
+import { LEGACY_SESSION_KEY, MAX_BYTES, NOT_SAVED, STORAGE_KEY, persistable, prune, validMessage } from "@/lib/chat/history";
+import { isFragment, screen, screenMessage } from "@/lib/privacy/screen";
 
 export const MAX_MESSAGE_LENGTH = 1000;
 /** User turns sent as context; the server bounds them again by its own token budget. */
@@ -35,7 +28,12 @@ export interface UiMessage {
   provider?: AIProvider;
   /** User only: set when the request for this message failed. */
   error?: { message: string; retryable: boolean };
+  /** User only: not yet accepted by the server, whose privacy check decides. Never written to storage. */
+  pending?: boolean;
 }
+
+const userTexts = (messages: UiMessage[]) =>
+  messages.filter((m) => m.role === "user" && m.content !== NOT_SAVED).map((m) => m.content);
 
 interface StoredChat {
   v: 1;
@@ -78,7 +76,7 @@ function sanitizeSources(value: unknown): ChatSource[] | undefined {
 }
 
 /** Restore history: validate every field (stored data is untrusted), migrate the old session key
- * (redacting it), and drop expired or excess messages. */
+ * (screening it), and drop expired or excess messages. */
 function loadStored(): StoredChat | null {
   const store = storage();
   let raw: string | null = null;
@@ -97,11 +95,11 @@ function loadStored(): StoredChat | null {
     const parsed = JSON.parse(raw) as Partial<StoredChat>;
     if (typeof parsed.conversationId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(parsed.conversationId)) return null;
     if (!Array.isArray(parsed.messages)) return null;
-    const messages = prune(parsed.messages.filter(validMessage) as UiMessage[]).map((m) => ({
+    const messages = prune(parsed.messages.filter(validMessage) as UiMessage[]).map((m, i, all) => ({
       id: m.id,
       role: m.role,
       createdAt: m.createdAt,
-      content: persistable(m.content),
+      content: persistable(m.role, m.content, userTexts(all.slice(0, i))),
       ...(m.role === "assistant"
         ? {
             sources: sanitizeSources(m.sources),
@@ -128,14 +126,14 @@ function loadStored(): StoredChat | null {
 function saveStored(chat: StoredChat): void {
   const store = storage();
   if (!store) return;
-  if (chat.messages.length === 0) {
+  const accepted = chat.messages.filter((m) => !m.pending);
+  if (accepted.length === 0) {
     store.removeItem(STORAGE_KEY);
     return;
   }
-  // Persist only sanitised content; never errors, raw identifiers or in-flight state.
-  let messages = prune(chat.messages).map((m) => ({
+  // Every message was screened when it entered the conversation; unanswered ones are not stored at all.
+  let messages = prune(accepted).map((m) => ({
     ...m,
-    content: m.role === "user" ? persistable(m.content) : redactSensitive(m.content).text,
     error: undefined,
     feedback: m.feedback === "sending" ? ("none" as const) : m.feedback,
   }));
@@ -162,6 +160,8 @@ export function useChat() {
   const [conversationId, setConversationId] = useState<string>("");
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [loading, setLoading] = useState(false);
+  /** Set when a message was refused as personal data; `draft` returns it to the input (memory only). */
+  const [blocked, setBlocked] = useState<{ draft?: string } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const hydrated = useRef(false);
   /** Incremented on "clear": a response that belongs to an older generation is discarded. */
@@ -205,7 +205,7 @@ export function useChat() {
       setLoading(true);
 
       const history = priorMessages
-        .filter((m) => !m.error && m.role === "user" && !m.content.startsWith("[Message not saved"))
+        .filter((m) => !m.error && m.role === "user" && m.content !== NOT_SAVED)
         .slice(-HISTORY_LIMIT)
         .map((m) => ({ role: m.role, content: m.content }));
 
@@ -216,14 +216,11 @@ export function useChat() {
         );
         if (gen !== generation.current) return; // cleared while in flight: never restore it
         setMessages((prev) => [
-          // Show and keep the server's redaction when the question contained personal data.
-          ...prev.map((m) =>
-            m.id === userMessage.id && res.piiRedacted && res.redactedMessage ? { ...m, content: res.redactedMessage } : m,
-          ),
+          ...prev.map((m) => (m.id === userMessage.id ? { ...m, pending: undefined } : m)),
           {
             id: res.messageId,
             role: "assistant",
-            content: res.answer,
+            content: persistable("assistant", res.answer),
             sources: res.sources,
             origin: res.origin,
             status: res.status,
@@ -238,6 +235,11 @@ export function useChat() {
         const apiErr =
           err instanceof ChatApiError ? err : new ChatApiError("Something went wrong. Please try again.", "server");
         if (apiErr.kind === "aborted" || gen !== generation.current) return;
+        if (apiErr.kind === "personal_data") {
+          setMessages((prev) => prev.filter((m) => m.id !== userMessage.id));
+          setBlocked({ draft: userMessage.content });
+          return;
+        }
         setMessages((prev) =>
           prev.map((m) => (m.id === userMessage.id ? { ...m, error: { message: locale === "hi" ? "चुने गए AI प्रदाता से जवाब नहीं मिला। कृपया फिर प्रयास करें।" : apiErr.message, retryable: apiErr.retryable } } : m)),
         );
@@ -252,15 +254,27 @@ export function useChat() {
   );
 
   const send = useCallback(
-    (text: string) => {
+    /** False when the message was not accepted, so the input keeps the text for editing. */
+    (text: string): boolean => {
       const content = text.trim().slice(0, MAX_MESSAGE_LENGTH);
-      if (!content || loading) return;
-      const userMessage: UiMessage = { id: newId(), role: "user", content, createdAt: Date.now() };
+      if (!content || loading) return false;
+      if (screenMessage(content, userTexts(messages)).length > 0) {
+        if (screen(content).length === 0) {
+          // It completes an identifier begun earlier: the pieces must go too, here and in the server's short memory.
+          setMessages((prev) => prev.map((m) => (m.role === "user" && isFragment(m.content) ? { ...m, content: NOT_SAVED } : m)));
+          void client.forget(conversationId);
+        }
+        setBlocked({});
+        return false;
+      }
+      setBlocked(null);
+      const userMessage: UiMessage = { id: newId(), role: "user", content, createdAt: Date.now(), pending: true };
       const prior = messages;
       setMessages((prev) => [...prev, userMessage]);
       void request(userMessage, prior);
+      return true;
     },
-    [loading, messages, request],
+    [client, conversationId, loading, messages, request],
   );
 
   const retry = useCallback(
@@ -296,6 +310,7 @@ export function useChat() {
     abortRef.current?.abort();
     abortRef.current = null;
     setLoading(false);
+    setBlocked(null);
     const old = conversationId;
     try {
       storage()?.removeItem(STORAGE_KEY);
@@ -308,5 +323,7 @@ export function useChat() {
     if (old) void client.forget(old);
   }, [client, conversationId]);
 
-  return { messages, loading, send, retry, giveFeedback, clear, mode: client.mode, locale, setLocale, provider, setProvider };
+  const dismissBlocked = useCallback(() => setBlocked(null), []);
+
+  return { messages, loading, blocked, dismissBlocked, send, retry, giveFeedback, clear, mode: client.mode, locale, setLocale, provider, setProvider };
 }

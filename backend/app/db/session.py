@@ -17,7 +17,7 @@ def utcnow() -> datetime:
 
 
 def make_engine(url: str) -> Engine:
-    kwargs: dict = {"pool_pre_ping": True}
+    kwargs: dict = {"pool_pre_ping": True, "hide_parameters": True}  # no bound values in error messages
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}
     engine = create_engine(url, **kwargs)

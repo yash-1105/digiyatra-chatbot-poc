@@ -133,12 +133,11 @@ def test_live_status_never_answered_from_model(app_factory, fake_sarvam):
     assert body["status"] == "live_status" and fake_sarvam.requests == []
 
 
-def test_pii_redacted_before_llm_and_user_warned(app_factory, fake_sarvam):
-    body = ask(app_factory(fake_sarvam), "My OTP is 482913 and my aadhaar is 2345 6789 0123, login fails").json()
-    sent = json.dumps(fake_sarvam.requests[0])
-    assert "482913" not in sent and "2345 6789 0123" not in sent
-    assert body["notices"] and "never share OTPs" in body["notices"][0]
-    assert "482913" not in json.dumps(body)
+def test_personal_data_is_rejected_and_the_notice_does_not_repeat_it(app_factory, fake_sarvam):
+    r = ask(app_factory(fake_sarvam), "My OTP is 482913 and my aadhaar is 2345 6789 0123, login fails")
+    assert r.status_code == 422 and r.json()["error"]["code"] == "personal_data_detected"
+    assert not fake_sarvam.requests
+    assert "482913" not in r.text and "2345" not in r.text
 
 
 def test_fabricated_escalation_removed(app_factory):
@@ -247,11 +246,12 @@ def test_logs_contain_no_secrets_or_message_content(app_factory, fake_sarvam, ca
     caplog.set_level(logging.DEBUG)
     c = app_factory(fake_sarvam)
     ask(c, "My OTP is 482913, how do I register with aadhaar 2345 6789 0123?")
+    ask(c, "How do I delete my Digi Yatra account?")
     fail = FakeSarvam(lambda b: httpx.Response(401, json={"error": {"message": FAKE_KEY}}))
     ask(app_factory(fail), "How do I register?")
     logs = "\n".join(r.getMessage() for r in caplog.records)
     assert "chat status=" in logs
-    for secret in (FAKE_KEY, "482913", "2345 6789 0123", "how do I register"):
+    for secret in (FAKE_KEY, "482913", "2345 6789 0123", "how do I register", "delete my Digi Yatra"):
         assert secret not in logs
 
 

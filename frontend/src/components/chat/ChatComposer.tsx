@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { forwardRef, useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { SendHorizontal } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useChatText } from "./chat-language";
@@ -8,20 +8,26 @@ import { MAX_MESSAGE_LENGTH } from "./useChat";
 
 interface Props {
   disabled: boolean;
-  onSend: (text: string) => void;
+  /** Returns false when the text was not accepted; it then stays in the input. */
+  onSend: (text: string) => boolean;
+  /** Shown while the last message was refused as personal data. `draft` is text to give back for editing. */
+  blocked: { draft?: string } | null;
+  onEdit: () => void;
 }
 
-export const ChatComposer = forwardRef<HTMLTextAreaElement, Props>(function ChatComposer({ disabled, onSend }, ref) {
+export const ChatComposer = forwardRef<HTMLTextAreaElement, Props>(function ChatComposer({ disabled, onSend, blocked, onEdit }, ref) {
   const t = useChatText();
   const [value, setValue] = useState("");
+  useEffect(() => {
+    if (blocked?.draft) setValue((current) => current || blocked.draft || "");
+  }, [blocked]);
   const remaining = MAX_MESSAGE_LENGTH - value.length;
   const canSend = value.trim().length > 0 && !disabled;
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!canSend) return;
-    onSend(value);
-    setValue("");
+    if (onSend(value)) setValue("");
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -33,6 +39,11 @@ export const ChatComposer = forwardRef<HTMLTextAreaElement, Props>(function Chat
 
   return (
     <form onSubmit={submit} className="border-t border-line bg-surface p-3">
+      {blocked ? (
+        <p id="chat-privacy" role="alert" className="mb-2 rounded border border-warning/30 bg-warning-soft px-3 py-2 text-[0.8rem] leading-snug text-ink">
+          {t.personalData}
+        </p>
+      ) : null}
       <div className="flex items-end gap-2 rounded-xl border border-line bg-page px-3 py-2 focus-within:border-brand">
         <label htmlFor="chat-input" className="sr-only">
           {t.input}
@@ -43,10 +54,14 @@ export const ChatComposer = forwardRef<HTMLTextAreaElement, Props>(function Chat
           rows={1}
           value={value}
           maxLength={MAX_MESSAGE_LENGTH}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            if (blocked) onEdit();
+          }}
           onKeyDown={onKeyDown}
           placeholder={t.placeholder}
-          aria-describedby="chat-input-hint"
+          aria-invalid={blocked ? true : undefined}
+          aria-describedby={blocked ? "chat-privacy chat-input-hint" : "chat-input-hint"}
           className="max-h-32 min-h-[1.5rem] flex-1 resize-none bg-transparent text-[0.92rem] leading-6 text-ink placeholder:text-ink-soft focus:outline-none [field-sizing:content]"
         />
         <button

@@ -54,11 +54,10 @@ class AnalyticsService:
         classification_text: str,
         answer_status: str,
         source_count: int,
-        pii_detected: bool,
         latency_ms: int | None,
         evidence_tiers: str | None = None,
     ) -> None:
-        """Record one exchange. `classification_text` must already be PII-redacted; it is NOT stored."""
+        """Record one exchange. `classification_text` comes from a screened message; it is NOT stored."""
         topic = "greeting" if answer_status == "greeting" else classify(classification_text)
         kw = None if answer_status in ("greeting", "refused") else keywords(classification_text)
         chash = conversation_hash(conversation_id)
@@ -78,7 +77,7 @@ class AnalyticsService:
                 conv.primary_topic = "greeting"
             s.add(InteractionEvent(message_id=message_id, conversation_id=conv.id, asked_at=asked_at, topic=topic,
                                    keywords=kw, answer_status=answer_status, source_count=source_count,
-                                   pii_detected=pii_detected, latency_ms=latency_ms, evidence_tiers=evidence_tiers))
+                                   pii_detected=False, latency_ms=latency_ms, evidence_tiers=evidence_tiers))
 
     def record_feedback(self, *, conversation_id: str, message_id: str, resolved: bool) -> FeedbackOutcome:
         """Explicit Yes/No. One feedback per assistant message; latest feedback sets the conversation status.

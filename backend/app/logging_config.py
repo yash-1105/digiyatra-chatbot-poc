@@ -6,13 +6,19 @@ import logging
 import re
 
 from app.config import Settings, get_settings
+from app.security.privacy import redact
 
-_PATTERNS = [
-    (re.compile(r"(?i)(api[-_ ]?subscription[-_ ]?key|authorization|bearer|sarvam_api_key|novita_api_key)(\W+)\S+"), r"\1\2[REDACTED]"),
-    (re.compile(r"(?<!\d)\d{4}\s?\d{4}\s?\d{4}(?!\d)"), "[REDACTED-ID]"),
-    (re.compile(r"(?<![\w.])(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?![\w.])"), "[REDACTED-PHONE]"),
-    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED-EMAIL]"),
-]
+_KEYS = re.compile(r"(?i)(api[-_ ]?subscription[-_ ]?key|authorization|bearer|sarvam_api_key|novita_api_key|anthropic_api_key)(\W+)\S+")
+
+
+class AccessLogFilter(logging.Filter):
+    """Uvicorn access lines keep method, path and status, but not the client address or the query string."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            _, method, path, version, status = record.args
+            record.args = ("-", method, str(path).split("?", 1)[0], version, status)
+        return True
 
 
 class RedactingFilter(logging.Filter):
@@ -29,9 +35,7 @@ class RedactingFilter(logging.Filter):
     def redact(self, msg: str) -> str:
         for secret in self._secrets:
             msg = msg.replace(secret, "[REDACTED]")
-        for pat, repl in _PATTERNS:
-            msg = pat.sub(repl, msg)
-        return msg
+        return redact(_KEYS.sub(r"\1\2[REDACTED]", msg))
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg, record.args = self.redact(record.getMessage()), ()
@@ -46,6 +50,7 @@ class RedactingFilter(logging.Filter):
 
 
 _filter = RedactingFilter()
+_access_filter = AccessLogFilter()
 
 
 def configure_logging(settings: Settings | None = None) -> None:
@@ -67,4 +72,11 @@ def configure_logging(settings: Settings | None = None) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     for h in root.handlers:
         if _filter not in h.filters:
+            h.addFilter(_filter)
+    # Uvicorn has its own handlers, which would otherwise print tracebacks and client addresses unfiltered.
+    logging.getLogger("uvicorn.access").addFilter(_access_filter)
+    for name in ("uvicorn", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        logger.addFilter(_filter)
+        for h in logger.handlers:
             h.addFilter(_filter)

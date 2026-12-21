@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.config import PROJECT_DIR, get_settings  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.rag.factory import sarvam_embedder  # noqa: E402
-from app.security.guardrails import detect_and_redact_pii  # noqa: E402
+from app.security.privacy import redact  # noqa: E402
 
 QUESTIONS = [
     ("answerable", "How do I register for Digi Yatra?"),
@@ -78,7 +78,7 @@ def main() -> None:
             t0 = time.perf_counter()
             r = client.post("/api/v1/chat", json={"message": q, "conversation_id": conv})
             dt = time.perf_counter() - t0
-            lines += [f"## [{kind}] {detect_and_redact_pii(q)[0]}", ""]
+            lines += [f"## [{kind}] {redact(q)}", ""]
             if r.status_code != 200:
                 lines += [f"**HTTP {r.status_code}** — `{r.json().get('error')}`", ""]
                 print(f"[{kind}] HTTP {r.status_code}: {q}")
@@ -94,7 +94,7 @@ def main() -> None:
                 for s in b["sources"]:
                     lines.append(f"  {s['id']}. `{s['source_file']}` — {s['section']} (score {s['score']:.2f})")
             lines.append("")
-            print(f"[{kind}] {b['status']:22} {len(b['sources'])} src {dt:5.1f}s  {detect_and_redact_pii(q)[0]}")
+            print(f"[{kind}] {b['status']:22} {len(b['sources'])} src {dt:5.1f}s  {redact(q)}")
     out = PROJECT_DIR / "docs" / "live_eval_report.md"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\n{ok}/{len(QUESTIONS)} requests returned 200. Report: {out}")

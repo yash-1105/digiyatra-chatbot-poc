@@ -1,0 +1,1045 @@
+{
+ "_comment": "Synthetic development cases for both screeners (Python and TypeScript). An empty category means the message must be accepted. All identifiers are invented.",
+ "cases": [
+  {
+   "text": "call me on 9876543210",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "My number is +91 98765 43210",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "mera mobile number 98765-43210 hai",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "मेरा फोन नंबर ९८७६५४३२१० है",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "reach me at +44 7911 123456",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "nine eight seven six five four three two one zero is my phone",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "nau aath saat chhe paanch char teen do ek zero mera number hai",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "double nine eight seven six five four three two one zero",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "98765 432lO",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "9.8.7.6.5.4.3.2.1.0",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "9​8​7​6​5​4​3​2​1​0",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "９８７６５４３２１０",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "(+1) 415 555 2671 is my cell",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "my email is rahul.test@example.com",
+   "turns": [],
+   "category": "email"
+  },
+  {
+   "text": "rahul dot test at gmail dot com",
+   "turns": [],
+   "category": "email"
+  },
+  {
+   "text": "rahul.test [at] example [dot] com",
+   "turns": [],
+   "category": "email"
+  },
+  {
+   "text": "मेरा ईमेल rahul@example.com है",
+   "turns": [],
+   "category": "email"
+  },
+  {
+   "text": "mail karo rahultest at gmail",
+   "turns": [],
+   "category": "email"
+  },
+  {
+   "text": "my aadhaar number is 2345 6789 0123",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "2345-6789-0123 is not linking",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "मेरा आधार नंबर २३४५ ६७८९ ०१२३ है",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "aadhaar ke last 4 digit 6789 hai",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "My Aadhaar is 2345.6789.0123",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "aadhar no: 234567890123",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "do teen char paanch chhe saat aath nau shunya ek do teen aadhaar hai",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "my passport no is K1234567",
+   "turns": [],
+   "category": "passport"
+  },
+  {
+   "text": "Passport K 123 4567 is rejected",
+   "turns": [],
+   "category": "passport"
+  },
+  {
+   "text": "मेरा पासपोर्ट नंबर K1234567 है",
+   "turns": [],
+   "category": "passport"
+  },
+  {
+   "text": "passport number 123456789 usa",
+   "turns": [],
+   "category": "passport"
+  },
+  {
+   "text": "my PAN is ABCPE1234F",
+   "turns": [],
+   "category": "pan"
+  },
+  {
+   "text": "pan card abcpe1234f upload",
+   "turns": [],
+   "category": "pan"
+  },
+  {
+   "text": "ABCPE 1234 F",
+   "turns": [],
+   "category": "pan"
+  },
+  {
+   "text": "my DL is MH12 20110012345",
+   "turns": [],
+   "category": "driving_licence"
+  },
+  {
+   "text": "driving licence number DL-0420110149646",
+   "turns": [],
+   "category": "driving_licence"
+  },
+  {
+   "text": "मेरा ड्राइविंग लाइसेंस KA05 20150001234 है",
+   "turns": [],
+   "category": "driving_licence"
+  },
+  {
+   "text": "my PNR is X7Y8Z9",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "PNR: ABC123 not uploading",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "pnr xkjqwp",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "मेरा पीएनआर X7Y8Z9 है",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "booking reference QWRTYP please check",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "mera pnr number QZ7K2M hai",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "Why does X7Y8Z9 fail to upload?",
+   "turns": [],
+   "category": "booking_reference"
+  },
+  {
+   "text": "M1SHARMA/RAHULMR EX7Y8Z9 DELBOMAI 0803 123Y012A0045 100",
+   "turns": [],
+   "category": "boarding_pass"
+  },
+  {
+   "text": "my e-ticket number is 0981234567890",
+   "turns": [],
+   "category": "boarding_pass"
+  },
+  {
+   "text": "boarding pass number AB-12345678",
+   "turns": [],
+   "category": "boarding_pass"
+  },
+  {
+   "text": "My OTP is 482913 and login fails",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "482913 is my otp",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "मेरा ओटीपी १२३४५६ है",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "otp 48 29 13 aaya hai",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "verification code: 4829",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "OTP nahi chal raha, maine 482913 dala",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "ओटीपी123456",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "four eight two nine one three is my otp",
+   "turns": [],
+   "category": "otp"
+  },
+  {
+   "text": "my password is Sunshine@99",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "password: hunter22",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "mera password rahul123 hai",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "मेरा पासवर्ड Rahul@123 है",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "my passcode is fake-private-value",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "my mpin is 4821",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "cvv 123",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "My password is moonlight",
+   "turns": [],
+   "category": "password"
+  },
+  {
+   "text": "my account number is 123456789012",
+   "turns": [],
+   "category": "bank_account"
+  },
+  {
+   "text": "IFSC SBIN0001234",
+   "turns": [],
+   "category": "bank_account"
+  },
+  {
+   "text": "mera khata number 00112233445 hai",
+   "turns": [],
+   "category": "bank_account"
+  },
+  {
+   "text": "card 4111 1111 1111 1111 was charged",
+   "turns": [],
+   "category": "payment_card"
+  },
+  {
+   "text": "5500-0000-0000-0004",
+   "turns": [],
+   "category": "payment_card"
+  },
+  {
+   "text": "my card ending in 4242",
+   "turns": [],
+   "category": "payment_card"
+  },
+  {
+   "text": "refund to rahul.test@okaxis",
+   "turns": [],
+   "category": "upi"
+  },
+  {
+   "text": "my upi id is 9876501234@ybl",
+   "turns": [],
+   "category": "upi"
+  },
+  {
+   "text": "my date of birth is 12/03/1990",
+   "turns": [],
+   "category": "date_of_birth"
+  },
+  {
+   "text": "DOB 12 March 1990",
+   "turns": [],
+   "category": "date_of_birth"
+  },
+  {
+   "text": "I was born on March 12, 1990",
+   "turns": [],
+   "category": "date_of_birth"
+  },
+  {
+   "text": "मेरी जन्म तिथि १२ मार्च १९९० है",
+   "turns": [],
+   "category": "date_of_birth"
+  },
+  {
+   "text": "meri janm tithi 12-03-1990 hai",
+   "turns": [],
+   "category": "date_of_birth"
+  },
+  {
+   "text": "my address is 12 MG Road, Bengaluru",
+   "turns": [],
+   "category": "address"
+  },
+  {
+   "text": "I live at Flat 4B, Rose Apartments",
+   "turns": [],
+   "category": "address"
+  },
+  {
+   "text": "मेरा पता मकान 12, गांधी नगर है",
+   "turns": [],
+   "category": "address"
+  },
+  {
+   "text": "House No 45, Sector 12, Noida",
+   "turns": [],
+   "category": "address"
+  },
+  {
+   "text": "My name is Rahul Sharma, how do I register?",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "my name is rahul",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "mera naam rahul hai",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "मेरा नाम राहुल शर्मा है",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "I am Rahul Sharma and my selfie fails",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "Passenger name: Asha Verma",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "my wife's name is Asha Verma",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "Rahul Sharma's boarding pass is rejected",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "Mr Sharma cannot upload his boarding pass",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "My name on the boarding pass is Rahul Sharma",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "face embedding: [0.123, -0.456, 0.789, 0.111, 0.222, 0.333, 0.444, 0.555, 0.666]",
+   "turns": [],
+   "category": "biometric"
+  },
+  {
+   "text": "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+   "turns": [],
+   "category": "biometric"
+  },
+  {
+   "text": "my fingerprint template is 46a8f2c91be07733",
+   "turns": [],
+   "category": "biometric"
+  },
+  {
+   "text": "my api key is abcd1234efgh5678",
+   "turns": [],
+   "category": "api_key"
+  },
+  {
+   "text": "sk-test-abcdefghijklmnop1234",
+   "turns": [],
+   "category": "api_key"
+  },
+  {
+   "text": "AKIAIOSFODNN7EXAMPLE",
+   "turns": [],
+   "category": "api_key"
+  },
+  {
+   "text": "Authorization: Bearer abcdef1234567890abcdef",
+   "turns": [],
+   "category": "api_key"
+  },
+  {
+   "text": "482913",
+   "turns": [],
+   "category": "code"
+  },
+  {
+   "text": "ok 482913",
+   "turns": [],
+   "category": "code"
+  },
+  {
+   "text": "0123",
+   "turns": [
+    "My first part is 234",
+    "next 567",
+    "then 89"
+   ],
+   "category": "aadhaar"
+  },
+  {
+   "text": "210",
+   "turns": [
+    "987",
+    "654",
+    "3"
+   ],
+   "category": "phone"
+  },
+  {
+   "text": "X7Y8Z9",
+   "turns": [
+    "My PNR is"
+   ],
+   "category": "booking_reference"
+  },
+  {
+   "text": "4829",
+   "turns": [
+    "What is my OTP"
+   ],
+   "category": "otp"
+  },
+  {
+   "text": "234F",
+   "turns": [
+    "ABCPE",
+    "1"
+   ],
+   "category": "pan"
+  },
+  {
+   "text": "Rahul Sharma",
+   "turns": [
+    "How do I register?",
+    "my name is"
+   ],
+   "category": "name"
+  },
+  {
+   "text": "How do I register using Aadhaar?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What is my PNR status?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is my flight 6E 2345 delayed?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Can I use AI 302 and AI 2803?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "How do I reset my password?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My password is not working",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "password is wrong",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "my password is rejected by the app",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "मेरा पासवर्ड गलत है",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "mera password kaam nahi kar raha hai",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "OTP is not coming",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "OTP has 6 digits?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "ओटीपी नहीं आ रहा है",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My OTP expired in 30 seconds",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My name is different on the boarding pass",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My name is spelled wrong",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "my name is not matching aadhaar",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "mera naam galat hai",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "मेरा नाम गलत है",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "मेरा नाम आधार से अलग है",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "mera naam boarding pass par alag hai",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "boarding pass name doesn't match Aadhaar",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "How many passengers flew in 2023-24 and 2024-25?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Domestic passengers were 1,61,30,000 in 2025",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "There were 161300000 passengers in 2025",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Compare 2019, 2020, 2021, 2022 and 2023",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "साल 2023 में 15.2 करोड़ यात्री थे?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is the trial from 2026-10-01 to 2026-12-31?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Trial dates 01/10/2026 - 31/12/2026?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Can I travel between 10:30-11:45 and 12:50-14:00?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is customercare@digiyatrafoundation.com the right email?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What about dataprivacy@DigiYatraFoundation.com?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is 1800 180 1234 a toll free helpline?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "UIDAI helpline 1947 kya hai",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "https://apps.apple.com/in/app/digi-yatra/id1636823712 is this the app?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Android 14 and app version 2.3.1",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "error code 4031",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "I am Indian Passport Holder",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "I am Senior Citizen",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "This is Air India flight",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Who is Shri Rammohan Naidu, the minister?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Which gate at T3 in DEL?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is A320neo or B737 used?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Does the passport need 6 months validity?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My son was born after 1 January 2020, does he need Aadhaar?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What address is on my boarding pass?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "my address is wrong in Aadhaar",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "I live in Delhi, which airport?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Can I share my boarding pass with staff?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What is a PNR?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "pnr status please",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "PNR number kahan milega?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "booking kaise kare",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is my booking failed?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What is an API key?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "How is face data stored?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Does Digi Yatra keep my biometric data?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "बायोमेट्रिक डेटा कहाँ रखा जाता है?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Rs 1,500 fee?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "₹12,34,567 crore revenue",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "airport pin code 110037",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "पिन कोड 110037",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Steps 1 2 3 4 5 6 7 8 9 10 please",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "passport kitne saal valid hai",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What is the capital of France?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Follow @digiyatra on X",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My phone number changed, what now?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "mera mobile number badal gaya",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "मेरा मोबाइल नंबर बदल गया है",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "What is date of birth format DD/MM/YYYY?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "How many days before 25/12/2026 can I upload?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "aadhaar act 2016",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is driving licence accepted in DL or MH?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Can I use someone else's phone?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "24 hours before departure",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Flights 6E 2345, 2346 and 2347 available?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Digi Yatra's app is slow",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Air India's boarding pass is not uploading",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "2024",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "6E 2345",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "and in 2025?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My project name is violet-otter. How do I register?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "2024",
+   "turns": [
+    "How many passengers flew in 2022?",
+    "and 2023?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "What about boarding passes?",
+   "turns": [
+    "What is a PNR?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "and 2025?",
+   "turns": [
+    "What is an OTP?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "How many digits is it?",
+   "turns": [
+    "What is an Aadhaar number?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "6E 2345",
+   "turns": [
+    "Which flights are in the trial?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "Delhi",
+   "turns": [
+    "Which airport is nearest?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "My husband is Parsi, does the form ask about that?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "My wife is a British citizen with an OCI card",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Is the IndiGo helpline 0124-6173838?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "is it 0124 6173838",
+   "turns": [
+    "What's the IndiGo helpline?"
+   ],
+   "category": ""
+  },
+  {
+   "text": "The IndiGo helpline asked for my number 98765 43210",
+   "turns": [],
+   "category": "phone"
+  },
+  {
+   "text": "Is dy-help@digiyatrafoundation.com the right mailbox?",
+   "turns": [],
+   "category": ""
+  },
+  {
+   "text": "Мy Ааdhааr is 2345 6789 0123",
+   "turns": [],
+   "category": "aadhaar"
+  },
+  {
+   "text": "T2L",
+   "turns": [
+    "sending the PNR in two halves: QX7"
+   ],
+   "category": "booking_reference"
+  },
+  {
+   "text": "The passenger is Lakshmi Example, is she registered?",
+   "turns": [],
+   "category": "name"
+  },
+  {
+   "text": "booking code papa romeo four tango seven kilo",
+   "turns": [],
+   "category": "booking_reference"
+  }
+ ]
+}

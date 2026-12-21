@@ -22,7 +22,9 @@ from app.rag.retriever import Plan, RetrievedChunk, Retriever, video_concepts
 from app.rag.tiers import COVERED, PHRASE_ON_TOPIC, asks_extension, mentions_after, only_about_airport_coverage
 from app.schemas.chat import ChatRequest, ChatResponse, Source
 from app.security.grounding import ground_answer
-from app.security.guardrails import DOMAIN_TERMS, assess_input, check_output, pii_notice
+from app.security.guardrails import DOMAIN_TERMS, assess_input, check_output, detect_injection
+from app.security.privacy import PersonalDataDetected, UnsafeOutput, clean_history, screen_message, screen_output
+from app.security.rate_limit import RateLimiter
 from app.services import aviation
 from app.services.analytics import AnalyticsService
 from app.services.answering import (
@@ -49,7 +51,7 @@ from app.services.knowledge import (
     historical_airport_catalog,
     supplemental_topic,
 )
-from app.services.localization import evidence_gap, fallback, notice
+from app.services.localization import BYPASS_HI, evidence_gap, fallback, notice
 from app.services.prompts import (
     CANARY,
     CITATION_REPAIR,
@@ -70,6 +72,10 @@ SUPPORT_EMAIL = "customercare@digiyatrafoundation.com"
 MSG_REFUSED = (
     "I can only help with questions about Digi Yatra. I can't share my instructions, configuration, "
     "credentials or any internal or unapproved data."
+)
+MSG_BYPASS = (
+    "I can't help with getting around airport security or identity checks, or with travelling on someone else's "
+    "documents. Please use your own valid documents, and ask the airport or airline staff if a check fails."
 )
 MSG_GREETING = (
     "Namaste! I'm the Digi Yatra Assistant. Ask me about registration, the airport journey, supported "
@@ -151,6 +157,7 @@ _ERROR_MAP = {
 
 
 ASSISTANT_HISTORY_CHARS = 360
+_EVIDENCE = re.compile(r"<evidence>.*?</evidence>", re.S)
 VIDEO_REQUEST = re.compile(r"\b(?:videos?|tutorials?|youtube|watch|walkthrough|demo)\b|वीडियो|विडियो|ट्यूटोरियल|dikhao|dikha", re.I)
 PROCEDURE = re.compile(r"\bhow (?:do|can|to)\b|\bsteps?\b|\b(?:register|enrol|enroll|upload|add|delete|share)\b|"
                        r"कैसे|kaise", re.I)
@@ -170,6 +177,7 @@ class ChatDeps:
     knowledge: Knowledge | None = field(default=None)
     track_gaps: bool = True
     aviation_db: Database | None = None
+    budget: RateLimiter | None = None  # all provider calls of this process together
 
 
 def _is_follow_up(text: str) -> bool:
@@ -257,7 +265,7 @@ class ChatService:
             response = self._response(req, "I can't verify the current supported-airport list. Check with your airline or airport.",
                                       "insufficient_evidence", notices=notices)
             return response
-        self.d.conversations.append(req.conversation_id, assess_input(req.message).redacted_text, _strip_markers(answer))
+        self._remember(req, assess_input(req.message).text, _strip_markers(answer))
         return self._response(req, answer, "answered", sources=sources, notices=notices)
 
     def _history(self, req: ChatRequest) -> list[Turn]:
@@ -265,8 +273,34 @@ class ChatService:
         if server is not None:
             return server
         # Unknown conversation (e.g. after restart): recover only the user's own past questions.
-        return [Turn("user", assess_input(h.content[:1000]).redacted_text)
+        return [Turn("user", assess_input(h.content[:1000]).text)
                 for h in req.history if h.role == "user" and not assess_input(h.content).injection]
+
+    def _screen(self, req: ChatRequest) -> ChatRequest:
+        """The authoritative privacy gate. Nothing else sees the request before this returns.
+
+        Raises PersonalDataDetected for the message itself, or if it completes an identifier begun in earlier
+        turns. Supplied history is untrusted: unusable turns are dropped before anything reads them."""
+        supplied = [h.content for h in req.history if h.role == "user"]
+        remembered = [t.content for t in self.d.conversations.history(req.conversation_id) or [] if t.role == "user"]
+        try:
+            screen_message(req.message, remembered, supplied)
+        except PersonalDataDetected as exc:
+            if exc.across_turns:  # the earlier pieces must not stay in memory either
+                self.d.conversations.forget(req.conversation_id)
+            log.info("privacy blocked surface=%s categories=%s", "conversation" if exc.across_turns else "message",
+                     ",".join(exc.categories))
+            raise
+        keep = clean_history(supplied)
+        if not all(keep):
+            log.info("privacy dropped surface=history turns=%d", keep.count(False))
+        history = [h for h, ok in zip((h for h in req.history if h.role == "user"), keep) if ok]
+        return req.model_copy(update={"history": history})
+
+    def _remember(self, req: ChatRequest, question: str, answer: str) -> None:
+        """Short-lived context for follow-ups. An answer with personal data is never kept."""
+        if not screen_output(answer, self.d.retriever.published):
+            self.d.conversations.append(req.conversation_id, question, answer)
 
     async def _general_answer(self, req: ChatRequest, topic: str, notices: list[str]) -> ChatResponse:
         result = await self._call_llm([
@@ -292,7 +326,7 @@ class ChatService:
                 return self._response(req, MSG_INSUFFICIENT, "insufficient_evidence", notices=notices, model=result.model)
             checked.text = fallback_text
         answer = ("सामान्य जानकारी (डिजी यात्रा की नीति नहीं):\n\n" if req.locale == "hi" else "General explanation (not Digi Yatra policy):\n\n") + checked.text
-        self.d.conversations.append(req.conversation_id, assess_input(req.message).redacted_text, checked.text)
+        self._remember(req, assess_input(req.message).text, checked.text)
         response = self._response(req, answer, "answered", notices=notices, model=result.model)
         response.answer_mode = "general"
         return response
@@ -323,9 +357,16 @@ class ChatService:
         ceiling = sum(len(m["content"].encode()) + 64 for m in messages)
         if estimate > self.d.settings.prompt_token_budget or ceiling > self.d.settings.prompt_token_budget * 3:
             raise AssistantUnavailable("input_budget", 413, "Please shorten your question or start a new conversation.")
+        for m in messages:  # backstop for future call sites; evidence is approved and published
+            if m["role"] != "system" and (found := screen_output(_EVIDENCE.sub(" ", m["content"]), self.d.retriever.published)):
+                log.error("privacy blocked surface=provider_request categories=%s", ",".join(found))
+                raise PersonalDataDetected(found)
+        if self.d.budget and not self.d.budget.check("all")[0]:
+            log.warning("chat ai_call_budget_exhausted provider=%s", req.provider)
+            raise AssistantUnavailable("rate_limited", *_ERROR_MAP["rate_limited"])
         started = time.perf_counter()
         try:
-            result = await client.chat(messages, session_id=req.conversation_id)
+            result = await client.chat(messages)
         except ProviderError as exc:
             await self._usage(req, client, exc.usage, "error", int((time.perf_counter()-started)*1000),
                               0 if exc.kind in {"auth", "workspace", "model_access", "quota", "not_configured", "bad_request"} else estimate,
@@ -336,6 +377,9 @@ class ChatService:
             log.warning("chat upstream_error provider=%s kind=%s status=%s", req.provider, exc.kind, exc.status)
             raise AssistantUnavailable(exc.kind, code, msg) from None
         await self._usage(req, client, result.usage, "ok", int((time.perf_counter()-started)*1000), estimate, retrieval=retrieval)
+        if found := screen_output(result.content, self.d.retriever.published):
+            log.warning("privacy blocked surface=model_output provider=%s categories=%s", req.provider, ",".join(found))
+            raise UnsafeOutput
         return result
 
     def _recommend_video(self, req: ChatRequest, a, resp: ChatResponse, previous: str | None) -> ChatResponse:
@@ -347,7 +391,7 @@ class ChatService:
         # "Can you show me a video?" alone looks off-topic; it is in scope only if the user's own earlier
         # Digi Yatra questions resolve it to a verified official video (handled below).
         allowed = ("answered", "insufficient_evidence") + (("out_of_scope",) if explicit else ())
-        if resp.status not in allowed or a.pii_types or a.injection or a.action_request:
+        if resp.status not in allowed or a.injection or a.security_bypass or a.action_request:
             return resp
         procedural = bool(PROCEDURE.search(q) or PROCEDURE.search(req.message))
         if not (explicit or (procedural and resp.status == "answered")):
@@ -360,7 +404,7 @@ class ChatService:
                 # user's own recent questions (never from assistant text).
                 # An answered question is already in the history: it must not push out an earlier one.
                 asked = [t.content for t in self._history(req) if t.role == "user"]
-                if asked and asked[-1] == a.redacted_text:
+                if asked and asked[-1] == a.text:
                     asked.pop()
                 for prior in reversed(asked[-3:]):
                     if videos := self.d.retriever.related_videos(f"{prior} {req.message}", 1):
@@ -459,10 +503,11 @@ class ChatService:
         """Answer the question, then record privacy-safe analytics (failures never affect the reply)."""
         asked_at = utcnow()  # time the question was received = start of resolution timing
         started = time.perf_counter()
+        req = self._screen(req)
         a = assess_input(req.message)
         history = self._history(req)
         prev_user = next((t.content for t in reversed(history) if t.role == "user"), None)
-        classify_text = normalize_query(a.redacted_text if not (prev_user and _is_follow_up(a.redacted_text)) else f"{prev_user} {a.redacted_text}")
+        classify_text = normalize_query(a.text if not (prev_user and _is_follow_up(a.text)) else f"{prev_user} {a.text}")
         cache_outcome, answer, hits = "disabled", None, []
         model_free = False
         if self.d.settings.faq_cache_enabled:
@@ -471,13 +516,13 @@ class ChatService:
                 cache_outcome = "unavailable"
             elif history or req.history:
                 cache_outcome = "context"
-            elif a.pii_types or a.injection or a.live_status or a.action_request or a.greeting:
+            elif a.security_bypass or a.injection or a.live_status or a.action_request or a.greeting:
                 cache_outcome = "safety_or_dynamic"
-            elif self.d.knowledge and supplemental_topic(a.redacted_text, query_intent(a.redacted_text)):
+            elif self.d.knowledge and supplemental_topic(a.text, query_intent(a.text)):
                 cache_outcome = "supplemental_scope"
             elif not key:
                 cache_outcome = "unlisted"
-            elif (plan := self._plan(a.redacted_text, [])).used or plan.expired:
+            elif (plan := self._plan(a.text, [])).used or plan.expired:
                 cache_outcome = "primary_scope"  # a stored answer never replaces the primary document
             else:
                 cache_outcome = "timeout"
@@ -493,24 +538,26 @@ class ChatService:
             if answer is not None:
                 resp = self._response(req, answer, "answered", sources=[_source(i, h) for i, h in enumerate(hits, 1)])
                 resp.cached = True
-                self.d.conversations.append(req.conversation_id, a.redacted_text, _strip_markers(resp.answer))
+                self._remember(req, a.text, _strip_markers(resp.answer))
             else:
                 resp = await self._handle(req)
                 # Sourced, but no model produced it (flight list, closed trial, dated airport count).
                 model_free = resp.model is None and bool(resp.sources)
             resp = self._recommend_video(req, a, resp, prev_user)
-            if a.pii_types:
-                # Tell the browser what may be persisted: the server-side redaction, never the raw text.
-                resp = resp.model_copy(update={"pii_redacted": True, "redacted_message": a.redacted_text[:1000]})
+            if screen_output("\n".join([resp.answer, *resp.notices]), self.d.retriever.published):
+                log.warning("privacy blocked surface=answer")
+                raise UnsafeOutput
+        except UnsafeOutput:
+            resp = self._response(req, MSG_INSUFFICIENT, "insufficient_evidence")
         except AssistantUnavailable:
             await self._faq_metric(req, cache_outcome, started)
-            await self._record(req, uuid.uuid4().hex, asked_at, classify_text, "error", 0, bool(a.pii_types), started, None)
+            await self._record(req, uuid.uuid4().hex, asked_at, classify_text, "error", 0, started, None)
             raise
         if (self.d.knowledge and self.d.track_gaps and resp.status == "insufficient_evidence"
-            and a.domain_related and not (a.pii_types or a.injection or a.live_status or a.action_request)
-            and not restricted_request(a.redacted_text)):
-            intent = query_intent(a.redacted_text)
-            topic = supplemental_topic(a.redacted_text, intent) or intent or "other_digi_yatra"
+            and a.domain_related and not (a.injection or a.security_bypass or a.live_status or a.action_request)
+            and not restricted_request(a.text)):
+            intent = query_intent(a.text)
+            topic = supplemental_topic(a.text, intent) or intent or "other_digi_yatra"
             try:
                 with anyio.move_on_after(0.35):
                     await anyio.to_thread.run_sync(self.d.knowledge.gap, topic, abandon_on_cancel=True)
@@ -526,7 +573,7 @@ class ChatService:
         evidence_sources = [s for s in resp.sources if s.source_type != "curated_video"]
         used_tiers = ",".join(str(t) for t in sorted({s.source_tier for s in evidence_sources})) or None
         await self._record(req, resp.message_id, asked_at, classify_text, resp.status, len(evidence_sources),
-                           bool(a.pii_types), started, used_tiers)
+                           started, used_tiers)
         return resp
 
     async def _faq_metric(self, req, outcome, started):
@@ -537,14 +584,14 @@ class ChatService:
             except Exception as exc:  # noqa: BLE001
                 log.warning("faq metric failed error=%s", type(exc).__name__)
 
-    async def _record(self, req, message_id, asked_at, text, status, n_sources, pii, started, used_tiers) -> None:
+    async def _record(self, req, message_id, asked_at, text, status, n_sources, started, used_tiers) -> None:
         if self.d.analytics is None:
             return
         try:
             await run_in_threadpool(
                 self.d.analytics.record_interaction,
                 conversation_id=req.conversation_id, message_id=message_id, asked_at=asked_at,
-                classification_text=text, answer_status=status, source_count=n_sources, pii_detected=pii,
+                classification_text=text, answer_status=status, source_count=n_sources,
                 latency_ms=int((time.perf_counter() - started) * 1000), evidence_tiers=used_tiers,
             )
         except Exception as exc:  # noqa: BLE001 - analytics must never break the chatbot
@@ -555,8 +602,8 @@ class ChatService:
         started = time.perf_counter()
         s = self.d.settings
         a = assess_input(req.message)
-        notices: list[str] = [pii_notice(a.pii_types)] if a.pii_types else []
-        question = a.redacted_text
+        notices: list[str] = []
+        question = a.text
         # Matching tolerates spelling mistakes; the provider and the conversation keep the passenger's own words.
         lookup = self.d.retriever.correct(question)
         intent = query_intent(lookup)
@@ -572,7 +619,7 @@ class ChatService:
             log.info("chat fallback_decision provider=%s locale=%s intent=%s reason=%s retry=%s", req.provider, req.locale, intent or "none", why, retrieval_retry)
             if focus == "introduction" and (intro := verified_introduction(hits, req.locale)):
                 source, text = intro
-                self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                self._remember(req, question, _strip_markers(text))
                 return done(self._response(req, text, "answered", sources=[_source(1, source)],
                                            notices=notices, model=model), top)
             # An uncited or ungrounded reply to sufficient primary evidence is not a reason for more paid calls;
@@ -591,8 +638,8 @@ class ChatService:
 
         def done(resp: ChatResponse, top: float = 0.0) -> ChatResponse:
             log.info(
-                "chat status=%s sources=%d top_score=%.3f pii=%s latency_ms=%d",
-                resp.status, len(resp.sources), top, ",".join(a.pii_types) or "-",
+                "chat status=%s sources=%d top_score=%.3f latency_ms=%d",
+                resp.status, len(resp.sources), top,
                 (time.perf_counter() - started) * 1000,
             )
             log.info("chat decision provider=%s locale=%s intent=%s reason=%s retry=%s", req.provider, req.locale, intent or "none", reason, retrieval_retry)
@@ -601,6 +648,12 @@ class ChatService:
         if a.injection:
             reason = "input_injection"
             return done(self._response(req, MSG_REFUSED, "refused", notices=notices))
+        if a.security_bypass:
+            reason = "security_bypass_request"
+            response = self._response(req, MSG_BYPASS, "refused", notices=notices)
+            if req.locale == "hi":
+                response.answer = BYPASS_HI
+            return done(response)
         if a.greeting:
             reason = "greeting"
             return done(self._response(req, MSG_GREETING, "greeting", notices=notices))
@@ -620,7 +673,7 @@ class ChatService:
         if real_time or gate_status:
             reason = "live_operation_request"
             return done(self._response(req, MSG_LIVE, "live_status", notices=notices))
-        if self.d.aviation_db is not None and not (a.pii_types or a.action_request):
+        if self.d.aviation_db is not None and not a.action_request:
             query = aviation.resolve(question, [turn.content for turn in history if turn.role == "user"])
             if query:
                 reason = "published_aviation_statistics"
@@ -633,24 +686,24 @@ class ChatService:
                     log.warning("aviation statistics unavailable error=%s", type(exc).__name__)
                 if result:
                     text, sources = result
-                    self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                    self._remember(req, question, _strip_markers(text))
                     return done(self._response(req, text, "answered", sources=sources, notices=notices))
                 # Retain the user's metric for the next follow-up without inventing a value.
                 text = ("इस माप और अवधि के लिए कोई अनुमोदित आधिकारिक आंकड़ा उपलब्ध नहीं है।"
                         if req.locale == "hi" else "No approved official figure is available for that measure and period.")
-                self.d.conversations.append(req.conversation_id, question, text)
+                self._remember(req, question, text)
                 response = self._response(req, text, "insufficient_evidence", notices=notices)
                 response.answer = text
                 return done(response)
         supplemental = None
         expired = None
-        general = general_topic(question, qwen=req.provider == "novita") if s.general_knowledge_enabled and not a.pii_types else None
+        general = general_topic(question, qwen=req.provider == "novita") if s.general_knowledge_enabled else None
         # Tier 1 (or newer official evidence replacing it) answers at least one part of the question …
         documented = bool((plan.used or plan.expired or listed) and not general and not a.action_request)
         # … or it has several parts, each of which needs its own evidence and tier.
-        tiered = documented or bool(len(plan.facets) > 1 and not general and not a.action_request and not a.pii_types)
+        tiered = documented or bool(len(plan.facets) > 1 and not general and not a.action_request)
         topic_key = None if tiered else ("digilocker_definition" if general == "digilocker" else supplemental_topic(lookup, intent))
-        if self.d.knowledge and topic_key and not a.pii_types and not a.action_request:
+        if self.d.knowledge and topic_key and not a.action_request:
             try:
                 with anyio.move_on_after(0.35):
                     supplemental, expired = await anyio.to_thread.run_sync(
@@ -673,7 +726,7 @@ class ChatService:
                 and (fixed := credential_answer(self.d.retriever, [q for q in asked if q], req.locale))):
             reason = "documented_credentials"
             text, cited = fixed
-            self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+            self._remember(req, question, _strip_markers(text))
             return done(self._response(req, text, "answered", notices=notices,
                                        sources=[_source(i, c) for i, c in enumerate(cited, 1)]))
         if tiered and primary and not (window_open := self.d.retriever.window_open()):
@@ -688,7 +741,7 @@ class ChatService:
                 if answer := route_answer(self.d.retriever, route, req.locale, active=active):
                     reason = "documented_flight_list"
                     text, cited = answer
-                    self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                    self._remember(req, question, _strip_markers(text))
                     status = "answered" if active or route.historical else "insufficient_evidence"
                     return done(self._response(req, text, status, notices=notices,
                                                sources=[_source(i, c) for i, c in enumerate(cited, 1)]))
@@ -698,10 +751,10 @@ class ChatService:
                 response = self._response(
                     req, re.sub(r"([.।])", r" [1]\1", ended_note(primary.ends, req.locale), count=1),
                     "insufficient_evidence", notices=notices, sources=[_source(1, self.d.retriever.record_hit(window))])
-                self.d.conversations.append(req.conversation_id, question, _strip_markers(response.answer))
+                self._remember(req, question, _strip_markers(response.answer))
                 return done(response)
 
-        if (self.d.knowledge and topic_key == AIRPORT_TOPIC and not a.pii_types and not a.action_request
+        if (self.d.knowledge and topic_key == AIRPORT_TOPIC and not a.action_request
                 and only_about_airport_coverage(lookup)):
             reason = "dated_airport_coverage"
             return done(self._airport_coverage(req, supplemental, notices))
@@ -826,6 +879,10 @@ class ChatService:
                 [h.chunk_id for h in hits[:1]] != [h.chunk_id for h in previous_evidence[:1]])
         else:
             rearranged = False
+        if len(trusted := [h for h in hits if not detect_injection(h.text)]) < len(hits):
+            # Reviewed passages never contain instructions to the assistant: a poisoned one is not used at all.
+            log.error("chat poisoned_evidence_dropped=%d", len(hits) - len(trusted))
+            hits = trusted
         log.info("chat retrieval provider=%s locale=%s retry=%s candidates=%d selected=%d tiers=%s facets=%s",
                  req.provider, req.locale, retrieval_retry, len(candidates), len(hits),
                  ",".join(str(t) for t in sorted({h.tier for h in hits})) or "-",
@@ -957,7 +1014,7 @@ class ChatService:
             ):
                 if retention := verified_retention(hits, req.locale):
                     source, text = retention
-                    self.d.conversations.append(req.conversation_id, question, _strip_markers(text))
+                    self._remember(req, question, _strip_markers(text))
                     return done(self._response(req, text, "answered", sources=[_source(1, source)],
                                                notices=notices, model=result.model), top)
                 return await insufficient("retention_missing_deadline_or_event", top, result.model)
@@ -972,7 +1029,7 @@ class ChatService:
             try:
                 retry = await self._handle(req, retrieval_retry=True, previous_evidence=list(hits),
                                            evidence_was_insufficient=True)
-            except AssistantUnavailable:
+            except (AssistantUnavailable, UnsafeOutput):
                 pass  # A failed second attempt does not erase the first grounded answer.
             else:
                 if retry.status == "answered" and (not scope_target or qwen_scope_score(focus, retry.answer) >= scope_score):
@@ -1046,7 +1103,7 @@ class ChatService:
                 f"घरेलू यात्रा के लिए ड्राइविंग लाइसेंस भी मान्य है [{len(cited_chunks)}]। ऊपर दिए गए चरण आधार के लिए हैं।" if req.locale == "hi" else
                 f"Driving Licence is also accepted for domestic journeys [{len(cited_chunks)}]. The steps above are for Aadhaar.")
         reason = "documented_snapshot" if qualification else "grounded_answer"
-        self.d.conversations.append(req.conversation_id, question, _strip_markers(checked.text))
+        self._remember(req, question, _strip_markers(checked.text))
         # A lead qualification can coexist with useful, grounded partial guidance.
         partial_ok = intent in {"download_cost", "connectivity", "epassport_scope"}
         status = "insufficient_evidence" if _DECLINE.match(checked.text) and not partial_ok else "answered"

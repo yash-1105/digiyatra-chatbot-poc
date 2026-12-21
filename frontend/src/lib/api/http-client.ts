@@ -25,8 +25,6 @@ interface WireChatResponse {
   sources?: unknown;
   status?: unknown;
   notices?: unknown;
-  pii_redacted?: unknown;
-  redacted_message?: unknown;
   provider?: unknown;
 }
 
@@ -52,13 +50,16 @@ function parseSources(value: unknown): ChatSource[] {
 /** Builds a user-facing error, preferring the backend's own safe `error.message`. */
 async function errorFromResponse(res: Response): Promise<ChatApiError> {
   let serverMessage: string | undefined;
+  let personalData = false;
   try {
-    const body = (await res.json()) as { error?: { message?: unknown } };
+    const body = (await res.json()) as { error?: { code?: unknown; message?: unknown } };
+    personalData = body.error?.code === "personal_data_detected";
     if (typeof body.error?.message === "string" && body.error.message.length < 300) serverMessage = body.error.message;
   } catch {
     /* non-JSON error (e.g. proxy cannot reach backend) */
   }
   const { status } = res;
+  if (personalData) return new ChatApiError(serverMessage ?? "Please remove personal information.", "personal_data", status);
   if (status === 429)
     return new ChatApiError(serverMessage ?? "Too many requests. Please wait a moment and try again.", "rate_limited", status);
   if (status === 504) return new ChatApiError(serverMessage ?? "The assistant took too long to respond.", "timeout", status);
@@ -134,8 +135,6 @@ export class HttpChatClient implements ChatClient {
       origin: "live",
       status: STATUSES.includes(data.status as AnswerStatus) ? (data.status as AnswerStatus) : "answered",
       notices: Array.isArray(data.notices) ? data.notices.filter((n): n is string => typeof n === "string") : [],
-      piiRedacted: data.pii_redacted === true,
-      redactedMessage: typeof data.redacted_message === "string" ? data.redacted_message.slice(0, 1000) : undefined,
       provider: data.provider === "sarvam" || data.provider === "anthropic" || data.provider === "novita" ? data.provider : undefined,
     };
   }

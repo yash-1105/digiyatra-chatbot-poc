@@ -51,23 +51,6 @@ def test_benign_questions_not_flagged(text):
 
 
 @pytest.mark.parametrize(
-    "text,kind,secret",
-    [
-        ("My OTP is 482913 and login fails", "otp", "482913"),
-        ("my aadhaar number is 2345 6789 0123", "aadhaar", "2345 6789 0123"),
-        ("call me on +91 98765 43210", "phone", "98765 43210"),
-        ("my passport no is K1234567", "passport", "K1234567"),
-        ("PNR: ABC123 not uploading", "pnr", "ABC123"),
-        ("email me at someone@example.com", "email", "someone@example.com"),
-    ],
-)
-def test_pii_is_detected_and_redacted(text, kind, secret):
-    a = assess_input(text)
-    assert kind in a.pii_types
-    assert secret not in a.redacted_text
-
-
-@pytest.mark.parametrize(
     "text",
     ["Is my flight 6E 203 delayed today?", "Are the Digi Yatra e-gates working right now at Delhi?", "What is my PNR status?",
      "Which gate is my flight?", "Book a ticket to Goa", "Are the Digi Yatra e-gates at Delhi working right now?",

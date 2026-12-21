@@ -3,11 +3,13 @@
  *
  * - Stored in localStorage on THIS browser/device only, for RETENTION_DAYS, bounded by
  *   MAX_MESSAGES / MAX_BYTES; expired messages are pruned on every load and save.
- * - Personal data is never persisted: user turns use the server's redaction when it detected
- *   personal data, plus a second, independent client-side redactor; any message that still looks
- *   like it carries an identifier after redaction is replaced by a placeholder instead of stored.
+ * - A message with personal data is rejected before it is sent, so it never gets here. Stored history is
+ *   screened again when it is loaded: what an older version saved is replaced by a placeholder.
+ * - A question is written to storage only after the server has accepted and answered it.
  * - No API keys, tokens or cookies are ever written here.
  */
+
+import { screenMessage, screenOutput } from "@/lib/privacy/screen";
 
 export const STORAGE_KEY = "dy-chat-history-v1";
 export const LEGACY_SESSION_KEY = "dy-poc-chat";
@@ -17,32 +19,10 @@ export const MAX_MESSAGES = 60;
 export const MAX_BYTES = 150_000;
 export const NOT_SAVED = "[Message not saved: it may contain personal information]";
 
-const PATTERNS: [RegExp, string][] = [
-  [/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, "[email]"],
-  [/\b(?:otp|one[- ]time (?:password|code)|verification code|ओटीपी)\D{0,12}\d{4,8}\b/gi, "[otp]"],
-  [/\b(?:pnr|booking|reservation|ref(?:erence)?|बुकिंग)\W{0,6}(?:no\.?|number|code|id)?\W{0,4}[A-Z0-9]{5,8}\b/gi, "[booking reference]"],
-  [/\b[A-PR-WYa-pr-wy][1-9]\d\s?\d{4}[1-9]\b/g, "[passport number]"],
-  [/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}(?:[\s-]?\d{4})?\b/g, "[id number]"], // Aadhaar (12) / VID (16)
-  [/(?:\+?91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b/g, "[phone]"],
-  [/\b(?:\d[ -]?){13,19}\b/g, "[card number]"],
-  [/\b(?:password|passcode|pin|api[_ -]?key|token|secret)\b\s*[:=]?\s*\S{4,}/gi, "[credential]"],
-];
-
-export function redactSensitive(text: string): { text: string; redacted: boolean } {
-  let out = text;
-  for (const [re, label] of PATTERNS) out = out.replace(re, label);
-  return { text: out, redacted: out !== text };
-}
-
-/** Residual identifiers after redaction: long digit runs or ID-like tokens => do not persist. */
-export function stillSensitive(text: string): boolean {
-  return /\d{6,}/.test(text.replace(/\s/g, "").replace(/\[[a-z ]+\]/g, "")) || /\b[A-Z]{5}\d{4}[A-Z]\b/.test(text);
-}
-
-export function persistable(content: string, serverRedacted?: string): string {
-  const base = serverRedacted ?? content;
-  const { text } = redactSensitive(base);
-  return stillSensitive(text) ? NOT_SAVED : text;
+/** What may be shown and stored of a message. Everything enters the conversation through this check. */
+export function persistable(role: "user" | "assistant", content: string, earlier: readonly string[] = []): string {
+  const found = role === "user" ? screenMessage(content, earlier) : screenOutput(content);
+  return found.length > 0 ? NOT_SAVED : content;
 }
 
 export interface StoredMessageLike {

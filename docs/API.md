@@ -64,7 +64,6 @@ Response `200`:
   | `greeting` | Greeting or small talk | No |
   | `live_status` | Flight, gate or queue status; can't be answered from static knowledge | No |
 - **`notices`:**
-  - a PII warning (OTP, Aadhaar, passport, phone, email or PNR was removed before processing);
   - a time-sensitive information warning;
   - a reminder that the assistant can't file or escalate complaints.
 
@@ -140,6 +139,7 @@ Every error is `{"error": {"code": "...", "message": "<user-safe text>"}}`:
 |---|---|---|
 | 413 | `request_too_large` | Body over `MAX_REQUEST_BYTES` (16 KB) |
 | 422 | `validation_error` | Schema violation |
+| 422 | `personal_data_detected` | The message contains personal data. It was not processed or stored; the localised message never repeats it. |
 | 429 | `rate_limited` | More than `RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW_S` per client IP. Includes a `Retry-After` header. |
 | 502 | `assistant_unavailable` | Upstream returned an unusable response |
 | 503 | `assistant_unavailable` | Sarvam not configured, auth/quota error, overloaded (after retries) |
@@ -152,8 +152,9 @@ Upstream error bodies are never forwarded, because they could contain request de
 ## Request pipeline
 
 1. **Validation and limits:** body size, schema, and per-IP rate limit. `X-Forwarded-For` is trusted only from the local Next.js proxy.
-2. **Input guardrails:**
-   - redact PII;
+2. **Personal data:** a message that contains personal data, alone or together with earlier turns, is rejected with `422 personal_data_detected` before anything else sees it. Supplied history with personal data is dropped (`app/security/privacy.py`).
+   **Input guardrails:**
+   - refuse requests to defeat security or identity checks;
    - detect prompt injection and secret extraction (refuse without calling the LLM);
    - classify greetings, live-status requests and requests to file complaints.
 3. **Retrieval:** hybrid search over **approved chunks only**:
@@ -170,11 +171,12 @@ Upstream error bodies are never forwarded, because they could contain request de
    - a cited reply that opens by declining ("I cannot determine…") is returned with its sources but with `status: insufficient_evidence`;
    - timeouts and retries use exponential backoff on 429, 5xx and timeouts, and honour `Retry-After`.
 6. **Output guardrails:**
+   - screen for personal data (published official contacts are allowed); an unsafe answer becomes `insufficient_evidence`;
    - block system-prompt or secret leaks (checked with a per-process canary and the key value);
    - strip fabricated claims of action ("I have escalated…");
    - remove URLs that are neither in the evidence nor official;
    - validate citations; uncited answers fall back to `insufficient_evidence`.
-7. **Logging:** status, source count, top score, PII types and latency. No message text is logged unless `LOG_CHAT_CONTENT=true`. A redaction filter masks the key, ID numbers, phone numbers and emails.
+7. **Logging:** status, source count, top score and latency; for a rejected message only the type of personal data. No message text is logged unless `LOG_CHAT_CONTENT=true`. A redaction filter masks the key, ID numbers, phone numbers and emails.
 
 ## Environment variables
 

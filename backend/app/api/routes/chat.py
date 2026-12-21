@@ -9,6 +9,7 @@ from app.api.deps import rate_limited
 from app.schemas.chat import ChatRequest, ChatResponse, ErrorResponse, FeedbackRequest, ForgetRequest
 from app.security.anonymous import conversation_scope
 from app.security.evaluation import synthetic_request
+from app.security.privacy import NOTICE, PersonalDataDetected
 from app.security.rate_limit import client_key
 from app.services.chat_service import ChatService
 
@@ -40,7 +41,10 @@ async def chat(body: ChatRequest, request: Request, response: Response) -> ChatR
         response.headers["x-dy-evaluation"] = "synthetic"
     scoped_id = conversation_scope(request, body.conversation_id, response)
     body = body.model_copy(update={"conversation_id": scoped_id})
-    result = await service.handle(body)
+    try:
+        result = await service.handle(body)
+    except PersonalDataDetected:
+        raise HTTPException(422, detail={"code": "personal_data_detected", "message": NOTICE[body.locale]}) from None
     return result.model_copy(update={"conversation_id": public_id})
 
 

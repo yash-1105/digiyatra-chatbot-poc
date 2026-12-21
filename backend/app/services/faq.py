@@ -19,6 +19,7 @@ from app.rag.query import query_intent
 from app.rag.retriever import RetrievedChunk
 from app.security.grounding import ground_answer
 from app.security.guardrails import assess_input, check_output
+from app.security.privacy import screen
 from app.services.prompts import CANARY, SYSTEM_PROMPT
 
 # Closed allowlist. Every variant still requires its own reviewed answer in the requested locale.
@@ -129,7 +130,7 @@ class ReviewedFAQs:
             raise ValueError("Duplicate FAQ source")
         a = assess_input(entry.answer)
         devanagari = len(re.findall(r"[\u0900-\u097f]", entry.answer))
-        if a.pii_types or a.injection or (devanagari > 12 if locale == "en" else devanagari < 12):
+        if screen(entry.answer) or a.injection or (devanagari > 12 if locale == "en" else devanagari < 12):
             raise ValueError("Ineligible FAQ answer")
         output = check_output(entry.answer, n_sources=len(hits), secrets=self.secrets, canary=CANARY,
                               allowed_urls={url for h in hits for url in h.urls}, allowed_url_prefixes=())

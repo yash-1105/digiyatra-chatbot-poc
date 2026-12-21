@@ -86,6 +86,7 @@ class InteractionEvent(Base):
     # answered | insufficient_evidence | out_of_scope | refused | greeting | live_status | error
     answer_status: Mapped[str] = mapped_column(String(24), nullable=False)
     source_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Always false for new rows: messages with personal data are rejected and leave no event (older rows may be true).
     pii_detected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
     evidence_tiers: Mapped[str | None] = mapped_column(String(8))  # source tiers of the cited evidence, e.g. "1,2"

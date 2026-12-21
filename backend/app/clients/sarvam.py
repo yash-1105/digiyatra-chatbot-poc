@@ -73,12 +73,10 @@ class SarvamChatClient:
             body["reasoning_effort"] = self.reasoning_effort
         return body
 
-    async def chat(self, messages: list[dict], *, session_id: str | None = None) -> ChatResult:
+    async def chat(self, messages: list[dict]) -> ChatResult:
         if not self._key:
             raise SarvamError("not_configured")
         headers = {"api-subscription-key": self._key, "Content-Type": "application/json"}
-        if session_id:
-            headers["x-session-affinity"] = session_id
         payload = self._payload(messages)
 
         attempt = 0

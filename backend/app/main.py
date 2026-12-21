@@ -24,6 +24,7 @@ from app.logging_config import configure_logging
 from app.rag.factory import build_retriever
 from app.rag.retriever import Retriever
 from app.rag.store import IndexNotBuilt, KnowledgeIndex
+from app.schemas.chat import ChatRequest, FeedbackRequest
 from app.security.body_limit import BodySizeLimitMiddleware
 from app.security.rate_limit import RateLimiter
 from app.services.analytics import AnalyticsService
@@ -37,6 +38,9 @@ log = logging.getLogger(__name__)
 
 def _error(status: int, code: str, message: str, headers: dict | None = None) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}}, headers=headers)
+
+
+_FIELDS = {*ChatRequest.model_fields, *FeedbackRequest.model_fields, *admin.LoginRequest.model_fields, "days"}
 
 
 def enforce_retention(app: FastAPI) -> None:
@@ -178,7 +182,8 @@ def create_app(
         app.state.chat_service = ChatService(
             ChatDeps(settings, retriever, app.state.llm, ConversationStore(), _conflict_guidance(settings),
                      analytics=app.state.analytics, providers=app.state.providers, usage=app.state.ai_usage, faqs=reviewed_faqs, knowledge=knowledge,
-                     aviation_db=app.state.db if settings.official_knowledge_serving_enabled and migrated else None)
+                     aviation_db=app.state.db if settings.official_knowledge_serving_enabled and migrated else None,
+                     budget=RateLimiter(settings.ai_calls_per_hour, 3600) if settings.ai_calls_per_hour else None)
         )
         log.info("Knowledge index loaded: %d approved chunks", retriever.chunk_count)
         app.state.published_knowledge = None
@@ -237,7 +242,8 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
-        fields = sorted({".".join(str(p) for p in e.get("loc", [])[1:]) or "body" for e in exc.errors()})
+        # Only names from our own schema: an unknown field name is client text and is never echoed.
+        fields = sorted({str(e["loc"][1]) if len(e.get("loc", ())) > 1 and e["loc"][1] in _FIELDS else "body" for e in exc.errors()})
         return _error(422, "validation_error", f"Invalid request ({', '.join(fields)}).")
 
     @app.exception_handler(HTTPException)

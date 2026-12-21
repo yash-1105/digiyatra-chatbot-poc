@@ -21,6 +21,14 @@ Conversation: answer the actual question immediately, using you/your and a direc
 Format: start with the answer. Use short paragraphs, normally <=140 words or 3–5 numbered steps. Use light Markdown emphasis, bullets for requirements, and short headings only for distinct parts. Use a compact table only for a useful comparison. Preserve [S#] and exact links. Default to Indian digit grouping and lakh/crore for quantities, with लाख/करोड़ in Hindi. Follow explicit unit requests. Preserve reported qualifiers and values. When unsure of a conversion, keep the source figure. Keep identifiers, versions and dates unchanged. Explain uncertainty naturally. Respect the requested RESPONSE LANGUAGE even when the question or history uses another language. Hindi should be natural Devanagari with app/control names and links preserved. Never translate away numbers, negations, consent or eligibility conditions."""
 
 
+_DELIMITERS = re.compile(r"(?i)<\s*/?\s*(?:evidence|system|instructions?)\s*>|<<<|>>>|^\[S\d+\](?= source:)", re.M)
+
+
+def _as_data(text: str) -> str:
+    """Retrieved text cannot close its own quotation or imitate another evidence item."""
+    return _DELIMITERS.sub("", text)
+
+
 def format_evidence(chunks: list[RetrievedChunk], conflict_guidance: dict[str, str]) -> str:
     parts = ["<evidence>"]
     for i, c in enumerate(chunks, 1):
@@ -37,8 +45,8 @@ def format_evidence(chunks: list[RetrievedChunk], conflict_guidance: dict[str, s
             flags.append(f"TIME-SENSITIVE (as of: {c.as_of or 'undated'}; {c.verification_status})")
         if c.conflict_ids:
             flags.append("CONFLICT GROUP " + ",".join(c.conflict_ids))
-        header = f"[S{i}] source: {label} | section: {c.section}" + (f" | {' | '.join(flags)}" if flags else "")
-        parts.append(f"{header}\n<<<\n{c.text}\n>>>")
+        header = f"[S{i}] source: {label} | section: {_as_data(c.section)}" + (f" | {' | '.join(flags)}" if flags else "")
+        parts.append(f"{header}\n<<<\n{_as_data(c.text)}\n>>>")
     used = sorted({cid for c in chunks for cid in c.conflict_ids})
     for cid in used:
         if cid in conflict_guidance:
