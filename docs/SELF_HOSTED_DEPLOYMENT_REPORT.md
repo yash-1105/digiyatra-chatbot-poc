@@ -2,7 +2,7 @@
 
 Date: 2026-12-22 · Security release on `main`: `37c2495` · Deployment files: branch `feature/self-hosting`
 
-**Status: prepared and rehearsed, NOT deployed.** No container has been started, no image built and no shared Nginx, DNS or firewall setting changed. Those steps need the owner. The hosted Railway and Vercel deployment is still the live one.
+**Status on 2026-12-23: live over HTTPS behind the pilot password, with open points.** Sarvam works. Anthropic and Novita answer with an error, and the administrator sign-in check failed (section 6). The hosted Railway and Vercel deployment is unchanged and still running.
 
 Setup steps: [`HOSTINGER_DEPLOYMENT_GUIDE.md`](HOSTINGER_DEPLOYMENT_GUIDE.md) · Operation: [`SELF_HOSTED_OPERATIONS_RUNBOOK.md`](SELF_HOSTED_OPERATIONS_RUNBOOK.md)
 
@@ -48,11 +48,9 @@ Automated tests: 282 targeted release tests, 32 database privilege tests, 158 ex
 
 ## 3. Not verified yet
 
-- Image builds, container networking, volumes and limits in Docker; PostgreSQL 16.16 (the image) rather than 16.2.
-- Real production record counts: the export hasn't been run.
-- Production's answer settings (`KNOWLEDGE_ENRICHMENT_ENABLED`, `CONVERSATIONAL_ANSWERS_ENABLED`, `SARVAM_MAX_TOKENS`). The export reports any that differ from the defaults.
-- Live answers from the three providers, the certificate and the public address.
-- That the server's other applications are unaffected by the new containers.
+- Answers from Anthropic and Novita, and the administrator sign-in and dashboard, on the public address.
+- The first scheduled synchronisation (Sunday 27 December 2026, 03:00 IST).
+- Automatic certificate renewal; the test request succeeded.
 
 ## 4. Resources
 
@@ -73,13 +71,19 @@ The server had about 11 GB of memory and 71 GB of disk free, and no swap. All li
 - **Decisions recorded on 2026-12-22:** 13-month analytics retention approved for this deployment only; last-four-digit screening stays on; automatic publication and YouTube collection stay off; pilot password stays; all three providers unchanged.
 - **Analytics start empty.** Conversations, sessions and usage history were deliberately not transferred.
 
-## 6. To be completed after deployment
+## 6. Results in production (2026-12-23)
 
-| Item | Value |
+| Item | Result |
 |---|---|
-| Final URL | recommended: `https://digiyatra.<server host name>`; pending approval and installation |
-| Deployed release | pending |
-| Production publication and record counts | pending |
-| Live acceptance result and cost | pending |
-| First backup and restore check in Docker | pending |
-| Other applications unaffected | pending |
+| Address | `https://digiyatra.<server host name>`, Let's Encrypt certificate valid until 22 March 2027, HTTP redirects to HTTPS |
+| Release | images `aea355d65eaa`, Compose file from `cedbc02` |
+| Knowledge | 141 records (7 documents, 134 statistics) and 3 supplements, verified equal to production; 183 passages |
+| Private and public security checks | passed: personal data, prompt injection, forged addresses, login limit, foreign origins, security headers, hidden API documentation |
+| Sarvam | passed in English, Hindi and Hinglish, and for trial, airports, statistics, Driving Licence and video |
+| Anthropic, Novita | **failed**: 503 in all three languages, cause being diagnosed |
+| Administrator sign-in, dashboard | **failed**: the email or password typed was not accepted |
+| Restart | database content, publication and index unchanged |
+| Backup and restore | encrypted backup restored in a separate container with equal content |
+| Exposure | only the frontend, on loopback; database, API and frontend ports closed from outside |
+| Memory shortly after start | backend 175 MB, database 32 MB, frontend 49 MB, sync 51 MB |
+| Other applications | unchanged after each stage: addresses, certificates, containers with start times, listening processes and Nginx files; Nginx was reloaded, not restarted |
