@@ -125,7 +125,7 @@ services:
       - "127.0.0.1:${DY_FRONTEND_PORT:-18740}:3000"
     networks: [app]
     read_only: true
-    tmpfs: [/tmp, /app/.next/cache]
+    tmpfs: [/tmp, /app/.next/cache, /app/.next/server/route-cache]   # the only paths Next.js writes at run time
     mem_limit: 512m
     cpus: 1.0
     pids_limit: 200

@@ -1,7 +1,7 @@
 """Import the reviewed knowledge exported from production by ``deploy/selfhost/export_production_knowledge.py``.
 
     production-import FILE [--dry-run]   into a NEW database only (no official records or supplements yet)
-    production-verify FILE               after ``sync-publish``: the active publication must equal the export
+    production-verify FILE               ("-" reads standard input) after ``sync-publish``: the active publication must equal the export
 
 Approvals are carried over, never created: every record keeps its named reviewer, records without one stay pending
 (and then ``production-verify`` fails), and supplements must pass the pinned-source integrity check. The import never
@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import re
+import sys
 import tempfile
 import zlib
 from collections import Counter
@@ -37,7 +38,7 @@ _BLOCK = re.compile(r"-----BEGIN DY KNOWLEDGE-----(.*?)-----END DY KNOWLEDGE----
 
 
 def load(path: Path) -> dict:
-    raw = Path(path).read_text(errors="replace")
+    raw = sys.stdin.read() if str(path) == "-" else Path(path).read_text(errors="replace")
     found = _BLOCK.findall(raw)
     if len(raw) > MAX_BYTES or len(found) != 1:
         raise ValueError("Expected exactly one exported knowledge block")

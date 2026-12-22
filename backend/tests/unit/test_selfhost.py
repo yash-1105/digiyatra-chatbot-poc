@@ -170,6 +170,15 @@ def test_export_import_publish_verify(tmp_path, production, target):
         import_production(target, path)
 
 
+def test_export_can_be_piped_into_the_container(tmp_path, production, monkeypatch):
+    import io
+    from pathlib import Path
+
+    bundle = export(production)
+    monkeypatch.setattr("sys.stdin", io.StringIO(write_block(tmp_path / "export.txt", bundle).read_text()))
+    assert load(Path("-"))["sha256"] == bundle["sha256"]
+
+
 def test_verification_notices_a_changed_expiry(tmp_path, production, target):
     path = write_block(tmp_path / "export.txt", export(production))
     import_production(target, path)
