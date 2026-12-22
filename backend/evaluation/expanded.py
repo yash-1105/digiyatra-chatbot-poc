@@ -24,9 +24,10 @@ import tempfile
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime
 from pathlib import Path
 from statistics import median
+
+from app.db.session import utcnow
 
 CASES = json.loads(Path(__file__).with_name("expanded_cases.json").read_text())["cases"]
 PROVIDERS = ("sarvam", "anthropic", "novita")
@@ -116,7 +117,7 @@ def _offline_app(tmp: Path):
     from ingestion.corpus import load_corpus
 
     chunks, _ = load_corpus(PROJECT_DIR / "knowledge" / "deploy")
-    now = datetime(2026, 11, 25)
+    now = utcnow()  # freshly collected: API-derived videos may be served only for a limited time
     records = []
     for i, (vid, title) in enumerate(OFFICIAL_VIDEOS.items(), 1):
         records.append(OfficialRecord(

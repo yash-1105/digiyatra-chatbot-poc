@@ -133,7 +133,8 @@ class SecureFetcher:
             raise FetchError("url_not_allowed")
         parts = urlsplit(url.strip())
         host = (parts.hostname or "").lower()
-        assert host in ALLOWED_HOSTS
+        if host not in ALLOWED_HOSTS:  # canonical_url already checked it; never rely on assert (python -O)
+            raise FetchError("url_not_allowed")
         self.resolver(host)
         return urlunsplit(("https", host, parts.path or "/", parts.query, ""))
 

@@ -151,9 +151,18 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{BACKEND_DIR / 'data' / 'app.db'}"
     allow_sqlite_in_production: bool = False
 
-    @field_validator("database_url")
+    # Least-privilege PostgreSQL (app/db/privileges.py). When MIGRATION_DATABASE_URL is set, `db-upgrade` and
+    # `create-admin` use it (schema owner) and then grant DB_RUNTIME_ROLE / DB_SYNC_ROLE their narrow rights;
+    # DATABASE_URL then names the runtime (API) or sync login. Unset: one principal, as before.
+    migration_database_url: str | None = None
+    db_runtime_role: str | None = None
+    db_sync_role: str | None = None
+
+    @field_validator("database_url", "migration_database_url")
     @classmethod
-    def _normalise_db_url(cls, v: str) -> str:
+    def _normalise_db_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
         # Railway/Heroku style URLs -> SQLAlchemy + psycopg 3 driver.
         for prefix in ("postgres://", "postgresql://"):
             if v.startswith(prefix):
@@ -174,6 +183,12 @@ class Settings(BaseSettings):
     @property
     def secure_cookies(self) -> bool:
         return self.cookie_secure if self.cookie_secure is not None else self.environment == "production"
+
+    # --- Analytics retention (app/services/analytics_retention.py) --------------
+    # Proposed period 13 months. Deletion stays OFF until the owner approves the period for production;
+    # `python -m app.cli analytics-retention --dry-run` reports what would be deleted.
+    analytics_retention_enabled: bool = False
+    analytics_retention_months: int = Field(default=13, ge=1, le=120)
 
     # --- Logging --------------------------------------------------------
     log_level: str = "INFO"
@@ -197,6 +212,9 @@ class Settings(BaseSettings):
             problems.append("ADMIN_ALLOWED_ORIGINS must list the public frontend origin (https://…)")
         if any(o.startswith("http://") for o in self.admin_allowed_origins + self.cors_origins):
             problems.append("Production origins must use https://")
+        if not (self.proxy_shared_secret and self.proxy_shared_secret.get_secret_value().strip()) and self.trusted_proxy_hops == 0:
+            problems.append("PROXY_SHARED_SECRET must be set in production (the frontend signs the client address); without it, "
+                            "rate limits and login throttling would trust a client-supplied X-Forwarded-For")
         if self.database_url.startswith("sqlite") and not self.allow_sqlite_in_production:
             problems.append("DATABASE_URL must point to PostgreSQL in production (container disks are ephemeral)")
         return problems

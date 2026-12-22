@@ -382,7 +382,7 @@ class ChatService:
             raise UnsafeOutput
         return result
 
-    def _recommend_video(self, req: ChatRequest, a, resp: ChatResponse, previous: str | None) -> ChatResponse:
+    def _recommend_video(self, req: ChatRequest, a, resp: ChatResponse) -> ChatResponse:
         """Attach one verified official video (metadata-only) when the user asks for a video, or a
         procedural answer would benefit from one. Never changes the grounded answer's claims; links come
         only from verified records; nothing is fetched."""
@@ -397,16 +397,17 @@ class ChatService:
         if not (explicit or (procedural and resp.status == "answered")):
             return resp
         contextual_only = resp.status == "out_of_scope"
+        # An answered question is already in the history: it must not push out an earlier one.
+        asked = [t.content for t in self._history(req) if t.role == "user"]
+        if asked and asked[-1] == a.text:
+            asked.pop()
+        earlier = asked[-3:][::-1]
         try:
             videos = [] if contextual_only else self.d.retriever.related_videos(req.message, 1)
             if not videos and explicit:
                 # "Can you show me a video?" after "How do I register?": resolve the subject from the
                 # user's own recent questions (never from assistant text).
-                # An answered question is already in the history: it must not push out an earlier one.
-                asked = [t.content for t in self._history(req) if t.role == "user"]
-                if asked and asked[-1] == a.text:
-                    asked.pop()
-                for prior in reversed(asked[-3:]):
+                for prior in earlier:
                     if videos := self.d.retriever.related_videos(f"{prior} {req.message}", 1):
                         break
         except Exception as exc:  # noqa: BLE001 - recommendations are optional
@@ -415,14 +416,14 @@ class ChatService:
         known = {s.url for s in resp.sources}
         videos = [v for v in videos if v.urls and v.urls[0] not in resp.answer]
         if not videos:
-            if contextual_only and not (previous and contextual_request(req.message)):
+            if contextual_only and not (earlier and contextual_request(req.message)):
                 return resp
-            if video := recommend(req.message, previous):
+            if video := recommend(req.message, earlier):
                 item = Source(id=len(resp.sources) + 1, title=video.hindi_label if req.locale == "hi" else video.label,
                               source_file="Digi Yatra Foundation", section="", snippet="", score=1.0,
                               url=video.url, source_type="curated_video", platform="youtube")
                 update = {"sources": [*resp.sources, item]}
-                if resp.status != "answered" and previous and contextual_request(req.message):
+                if resp.status != "answered" and earlier and contextual_request(req.message):
                     update.update(answer="इस विषय पर डिजी यात्रा फ़ाउंडेशन का वीडियो नीचे है।" if req.locale == "hi"
                                   else "Here is a Digi Yatra Foundation tutorial on that topic.", status="answered")
                 return resp.model_copy(update=update)
@@ -543,7 +544,7 @@ class ChatService:
                 resp = await self._handle(req)
                 # Sourced, but no model produced it (flight list, closed trial, dated airport count).
                 model_free = resp.model is None and bool(resp.sources)
-            resp = self._recommend_video(req, a, resp, prev_user)
+            resp = self._recommend_video(req, a, resp)
             if screen_output("\n".join([resp.answer, *resp.notices]), self.d.retriever.published):
                 log.warning("privacy blocked surface=answer")
                 raise UnsafeOutput

@@ -88,11 +88,13 @@ def client_key(request: Request, trusted_proxies: list[str], hops: int = 0) -> s
             return chain[-hops]
         return peer
     if peer in trusted_proxies:
-        fwd = request.headers.get("x-forwarded-for", "")
-        first = fwd.split(",")[0].strip()
-        try:
-            ipaddress.ip_address(first)
-            return first
-        except ValueError:
-            pass
+        # Each proxy appends the address it received the request from, so only the entries on the right were
+        # written by our own proxies. The first one from the right that is not a trusted proxy is the client;
+        # everything to its left is client-supplied and may be forged (the leftmost entry is never used).
+        trusted = set(trusted_proxies)
+        for entry in reversed([p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]):
+            if not _valid_ip(entry):
+                break
+            if entry not in trusted:
+                return entry
     return peer

@@ -36,6 +36,8 @@ backend/data/
 *.sqlite-wal
 *.sqlite-shm
 *.sql
+# Reviewed role/grant script (no data, no passwords):
+!backend/deploy/postgres/bootstrap.sql
 *.dump
 *.backup
 *.pem

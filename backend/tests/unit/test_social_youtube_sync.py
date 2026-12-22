@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import re
 import socket
-from datetime import datetime
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -452,7 +451,7 @@ def _rec(i, **kw):
     base = dict(id=i, source_id="x", record_key=f"k{i}", version=1, content_hash=f"{i:064d}", status="verified",
                 category=None, question=None, anchor=None, organization="Digi Yatra Foundation", language="en",
                 authority="official_social", risk="low", published_on="2026-07-03", updated_on=None,
-                effective_from=None, expires_on=None, extracted_at=datetime(2026, 11, 20), review_reason=None,
+                effective_from=None, expires_on=None, extracted_at=utcnow(), review_reason=None,
                 account_id="x", account_name="Digi Yatra Foundation", start_s=None, media={})
     base.update(kw)
     return OfficialRecord(**base)

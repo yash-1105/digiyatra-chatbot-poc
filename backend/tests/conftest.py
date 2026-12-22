@@ -44,6 +44,53 @@ if PG_ADMIN_URL:
     _assert_isolated_pg(PG_ADMIN_URL)
 
 
+# Optional (with DY_TEST_PG_URL): DY_TEST_PG_ROLE=runtime|sync runs the tests as the least-privilege API or sync
+# role. Each database is created by deploy/postgres/bootstrap.sql (psql), migrated by the owner role and granted
+# by app/db/privileges.py, exactly as for self-hosting; the application then connects as the narrow role.
+PG_ROLE = os.environ.get("DY_TEST_PG_ROLE")
+_LP_ROLES = {"migrator": "dy_t_migrator", "runtime": "dy_t_runtime", "sync": "dy_t_sync"}
+
+
+def _least_privilege_database(db: str, role: str | None = None) -> str:
+    import shutil
+    import subprocess
+
+    from sqlalchemy.engine import make_url
+
+    from app.db import privileges
+    from app.db.migrate import upgrade
+    from app.db.session import make_engine
+
+    admin = make_url(PG_ADMIN_URL)
+    psql = os.environ.get("DY_TEST_PSQL") or shutil.which("psql")
+    if not psql:
+        raise pytest.UsageError("DY_TEST_PG_ROLE needs psql (set DY_TEST_PSQL)")
+    bootstrap = Path(__file__).resolve().parents[1] / "deploy" / "postgres" / "bootstrap.sql"
+    subprocess.run([psql, "-X", "-q", "-h", admin.query["host"], "-p", str(admin.query.get("port", 5432)), "-U", admin.username,
+                    "-d", admin.database, "-v", f"db={db}", "-v", f"migrator={_LP_ROLES['migrator']}",
+                    "-v", f"runtime={_LP_ROLES['runtime']}", "-v", f"sync={_LP_ROLES['sync']}", "-v", "harden_cluster=1",
+                    "-f", str(bootstrap)],
+                   check=True, capture_output=True)
+    _CREATED_PG_DBS.append(db)
+    owner = admin.set(database=db, username=_LP_ROLES["migrator"]).render_as_string(hide_password=False)
+    upgrade(owner)
+    engine = make_engine(owner)
+    try:
+        privileges.apply(engine, _LP_ROLES["runtime"], _LP_ROLES["sync"])
+    finally:
+        engine.dispose()
+    return admin.set(database=db, username=_LP_ROLES[role or PG_ROLE]).render_as_string(hide_password=False)
+
+
+def owner_database(db):
+    """With DY_TEST_PG_ROLE: the same database opened as the schema owner (what the operator CLI uses)."""
+    if not PG_ROLE:
+        return db
+    from app.db.session import Database
+
+    return Database(db.url.replace(f"//{_LP_ROLES[PG_ROLE]}@", f"//{_LP_ROLES['migrator']}@", 1))
+
+
 def new_database_url(tmp_path: Path, name: str = "test-analytics") -> str:
     if not PG_ADMIN_URL:
         return f"sqlite:///{tmp_path / (name + '.db')}"
@@ -51,6 +98,8 @@ def new_database_url(tmp_path: Path, name: str = "test-analytics") -> str:
     from sqlalchemy.engine import make_url
 
     db = f"dy_t_{uuid.uuid4().hex[:12]}"
+    if PG_ROLE:
+        return _least_privilege_database(db)
     eng = create_engine(PG_ADMIN_URL, isolation_level="AUTOCOMMIT")
     with eng.connect() as conn:
         conn.exec_driver_sql(f'CREATE DATABASE "{db}"')
@@ -142,6 +191,8 @@ def make_settings(tmp_path: Path, **overrides) -> Settings:
         index_dir=tmp_path / "unused-index",
         database_url=new_database_url(tmp_path),
     )
+    if overrides.get("environment") == "production":
+        base["proxy_shared_secret"] = "synthetic-test-proxy-secret"  # production refuses to start without one
     base.update(overrides)
     return Settings(_env_file=None, **base)
 
@@ -208,6 +259,12 @@ def app_factory(tmp_path, retriever, request):
         production = settings.environment == "production"
         app = create_app(settings, llm=llm,
                          retriever=request.getfixturevalue("legacy_retriever") if production else retriever)
+        if PG_ROLE and getattr(app.state, "auth", None) is not None:
+            import copy
+
+            operator = copy.copy(app.state.auth)  # accounts are created by the operator CLI as the owner role
+            operator.db = owner_database(app.state.db)
+            app.state.auth.create_or_reset_admin = operator.create_or_reset_admin
         return TestClient(app)
 
     return _make

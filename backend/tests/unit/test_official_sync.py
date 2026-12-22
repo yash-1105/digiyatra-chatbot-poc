@@ -20,11 +20,12 @@ from app.rag.embeddings import LexicalEmbedder
 from app.rag.retriever import Retriever
 from app.rag.store import KnowledgeIndex
 from app.sync import job as J
+from app.sync.aviation import STAT
 from app.sync.extract import extract_html, parse_feed
 from app.sync.fetcher import FetchError, SecureFetcher
 from app.sync.pdf import extract_pdf
 from app.sync.policy import Candidate, airport_counts, assess, strip_statistics, trial_window
-from app.sync.publish import active_publication, build_index, record_chunk
+from app.sync.publish import active_publication, build_index, document_records, record_chunk
 from app.sync.sources import SOURCES, accept_child, canonical_url
 from tests.conftest import DEPLOY, FakeSarvam, make_settings
 
@@ -369,7 +370,10 @@ def test_initial_ingestion_review_policy_and_publication(env):
     assert {r.status for r in low} == {"verified"} and {r.language for r in low} == {"en", "hi"}
     assert len(low) == 2 and all("AirSewa" not in r.body for r in low)  # section filter keeps Digi Yatra only
     pib = records(db, source_id="pib-2331200")
-    assert pib and all("million" not in r.body for r in pib) and job.stats.stripped_statistics >= 1
+    text, stats = [r for r in pib if r.record_type != STAT], [r for r in pib if r.record_type == STAT]
+    assert text and all("million" not in r.body for r in text) and job.stats.stripped_statistics >= 1
+    # Dated figures are kept only as structured observations, which need a named approval and never enter the text index.
+    assert stats and {r.status for r in stats} == {"pending_review"} and not set(stats) & set(document_records(pib))
     pub = active_publication(db)
     assert pub.record_count == 2 and job.stats.publication["changed"]
     for r in trial:

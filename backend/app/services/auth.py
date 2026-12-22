@@ -176,7 +176,10 @@ class LoginThrottle:
                 if len(self._fail) >= self.MAX_KEYS and f"acct:{normalise_email(email)}|{ip}" not in self._fail:
                     return max(1, int(self.window))
             waits = []
-            for key, limit in ((f"ip:{ip}", self.max_failures * 4), (f"acct:{normalise_email(email)}|{ip}", self.max_failures)):
+            # Per address, per account and address, and per account from every address together: a distributed
+            # guessing attack on one administrator is slowed down too (at the cost of a temporary lock-out).
+            for key, limit in ((f"ip:{ip}", self.max_failures * 4), (f"acct:{normalise_email(email)}|{ip}", self.max_failures),
+                               (f"acct:{normalise_email(email)}", self.max_failures * 4)):
                 q = self._prune(key, now)
                 if len(q) >= limit:
                     waits.append(int(self.window - (now - q[0])) + 1)
@@ -190,7 +193,7 @@ class LoginThrottle:
     def failure(self, ip: str, email: str) -> None:
         now = time.monotonic()
         with self._lock:
-            keys = (f"ip:{ip}", f"acct:{normalise_email(email)}|{ip}")
+            keys = (f"ip:{ip}", f"acct:{normalise_email(email)}|{ip}", f"acct:{normalise_email(email)}")
             if len(self._fail) + sum(k not in self._fail for k in keys) > self.MAX_KEYS:
                 self._collect(now)
                 if len(self._fail) + sum(k not in self._fail for k in keys) > self.MAX_KEYS:
@@ -201,3 +204,4 @@ class LoginThrottle:
     def success(self, ip: str, email: str) -> None:
         with self._lock:
             self._fail.pop(f"acct:{normalise_email(email)}|{ip}", None)
+            self._fail.pop(f"acct:{normalise_email(email)}", None)

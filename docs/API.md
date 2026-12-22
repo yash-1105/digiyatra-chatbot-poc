@@ -194,7 +194,12 @@ Backend variables are listed in `backend/.env.example`, and frontend variables i
 | `MAX_REQUEST_BYTES` | backend | 16384 | |
 | `LOG_LEVEL`, `LOG_CHAT_CONTENT` | backend | INFO, false | |
 | `NEXT_PUBLIC_CHAT_MODE` | frontend | `api` | `mock` works only in `next dev`; production builds always use the real API |
-| `TRUSTED_PROXY_HOPS` | backend | 0 | Behind Vercel → Railway use 2 (verify after deploy) |
+| `TRUSTED_PROXY_HOPS` | backend | 0 | Legacy fallback; ignored when `PROXY_SHARED_SECRET` is set |
+| `PROXY_SHARED_SECRET` | backend + frontend (server-side) | unset | **Required in production** (startup refuses without it, unless `TRUSTED_PROXY_HOPS` is set). The frontend signs the visitor address; the backend trusts only a valid signature. See `docs/VAPT_REPORT.md` (VAPT-01) |
+| `CLIENT_IP_HEADER` | frontend (server-side) | unset | Self-hosting only: the header the reverse proxy overwrites with the visitor address (e.g. `x-real-ip`). Ignored on Vercel |
+| `SITE_HOSTS` | frontend (server-side) | unset | Optional comma-separated allow-list of public host names for admin redirects |
+| `MIGRATION_DATABASE_URL`, `DB_RUNTIME_ROLE`, `DB_SYNC_ROLE` | backend | unset | Least-privilege PostgreSQL (`backend/deploy/postgres/bootstrap.sql`): `db-upgrade` and `create-admin` run as the owner, then grant the runtime and sync roles |
+| `ANALYTICS_RETENTION_ENABLED`, `ANALYTICS_RETENTION_MONTHS` | backend | false, 13 | Deletes analytics older than the period (hourly sweep, `analytics-retention [--dry-run]`). Enable only after owner approval |
 | `ENVIRONMENT` | backend | development | `production`: Secure cookies, no `/api/docs`, insecure-config start refusal |
 | `NEXT_PUBLIC_API_BASE_URL` | frontend | empty | Empty means same origin via the Next.js proxy (recommended) |
 | `BACKEND_URL` | frontend (server-side) | `http://127.0.0.1:8000` | Proxy target for `/api/v1/*` |

@@ -4,31 +4,44 @@ import { isIP } from "node:net";
 import { ADMIN_SESSION_COOKIE, validateAdminSession } from "@/lib/admin-session";
 
 /**
+ * Redirect on the same host the browser used (host-only cookies). The host comes from the Host header that the
+ * edge (Vercel, or nginx with `proxy_set_header Host $host;`) passes on, never from X-Forwarded-Host, and must be
+ * one of SITE_HOSTS when that allow-list is configured. `no-store` keeps a shared cache from storing a redirect
+ * built from a forged header. Next.js normalises 127.0.0.1 to "localhost", so a plain Response is used.
+ */
+function redirectTo(request: NextRequest, path: string): NextResponse {
+  const allowed = (process.env.SITE_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  const host = (request.headers.get("host") ?? "").toLowerCase();
+  const plain = /^[a-z0-9.-]+(:\d+)?$/.test(host);
+  const safeHost = allowed.length ? (allowed.includes(host) ? host : (allowed[0] ?? host)) : plain ? host : request.nextUrl.host;
+  const proto = (request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol).replace(/:$/, "").split(",")[0]?.trim();
+  const location = `${proto === "https" ? "https" : "http"}://${safeHost}${path}`;
+  return new NextResponse(null, { status: 307, headers: { Location: location, "Cache-Control": "no-store" } });
+}
+
+/**
+ * The visitor's address as written by our own edge proxy, never by the visitor: Vercel's
+ * x-vercel-forwarded-for, or, when self-hosted, the header named by CLIENT_IP_HEADER that the reverse
+ * proxy overwrites with the connection's address (nginx: `proxy_set_header X-Real-IP $remote_addr;`).
+ */
+function edgeClientIp(request: NextRequest): string {
+  if (process.env.VERCEL === "1") return request.headers.get("x-vercel-forwarded-for") ?? "";
+  const header = process.env.CLIENT_IP_HEADER?.trim().toLowerCase();
+  return header ? (request.headers.get(header) ?? "") : "";
+}
+
+/**
  * Protects every /admin route except the login page by validating the session with
  * the backend. Signed-in admins visiting /admin/login are sent to the dashboard.
  */
-/**
- * Redirect on the SAME host the browser used (host-only cookies). Note: Next.js itself normalises 127.0.0.1
- * to "localhost" at ingress, so local unauthenticated bounces land on localhost (harmless; tunnels use localhost).
- */
-function redirectTo(request: NextRequest, path: string): NextResponse {
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? request.nextUrl.host;
-  const proto = (request.headers.get("x-forwarded-proto") ?? request.nextUrl.protocol).replace(/:$/, "").split(",")[0];
-  // Only allow plain host[:port] values to avoid open redirects via a forged header.
-  const safeHost = /^[a-z0-9.-]+(:\d+)?$/i.test(host) ? host : request.nextUrl.host;
-  // Plain Response: NextResponse.redirect() would normalise 127.0.0.1 to "localhost" via NextURL.
-  const location = `${proto === "https" ? "https" : "http"}://${safeHost}${path}`;
-  return new NextResponse(null, { status: 307, headers: { Location: location } });
-}
-
 export async function middleware(request: NextRequest) {
   const forwardRequest = () => {
     const headers = new Headers(request.headers);
     headers.delete("x-dy-client-ip");
     headers.delete("x-dy-client-signature");
-    const ip = request.headers.get("x-vercel-forwarded-for") ?? "";
+    const ip = edgeClientIp(request);
     const secret = process.env.PROXY_SHARED_SECRET;
-    if (process.env.VERCEL === "1" && secret && isIP(ip)) {
+    if (secret && isIP(ip)) {
       headers.set("x-dy-client-ip", ip);
       headers.set("x-dy-client-signature", createHmac("sha256", secret).update(ip).digest("hex"));
     }

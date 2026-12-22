@@ -155,6 +155,9 @@ def strip_fabricated_actions(text: str) -> tuple[str, int]:
     return re.sub(r"[ \t]{2,}", " ", new).strip(), n
 
 
+_MD_IMAGE = re.compile(r"!\[[^\]\n]{0,300}\]\([^)\n]{0,1000}\)[ \t]?")
+
+
 def filter_urls(text: str, allowed: set[str], allowed_prefixes: tuple[str, ...]) -> tuple[str, int]:
     removed = 0
 
@@ -219,6 +222,10 @@ def check_output(
     text = _INTERNAL_LABELS.sub("", text)
     text, n_actions = strip_fabricated_actions(text)
     text = _ASKS_IDENTIFIER.sub("", text).strip()
+    # The chat renders no images; a Markdown image in model output can only be an attempt to make a browser fetch
+    # an attacker URL, so it is removed whole (its URL would be removed below anyway, leaving visible residue).
+    text, n_images = _MD_IMAGE.subn("", text)
     text, n_urls = filter_urls(text, allowed_urls, allowed_url_prefixes)
+    n_urls += n_images
     text, cited, invalid = validate_citations(text, n_sources)
     return OutputCheck(text=text, removed_actions=n_actions, removed_urls=n_urls, cited=cited, invalid_citations=invalid)

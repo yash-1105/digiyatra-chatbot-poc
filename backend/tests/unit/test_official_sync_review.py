@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.db.models import KnowledgeRevision, OfficialRecord, OfficialSource
 from app.db.session import Database, utcnow
 from app.sync import job as J
+from app.sync.aviation import STAT
 from app.sync.extract import extract_html
 from app.sync.policy import assess, strip_statistics
 from app.sync.review import apply_sheet, build_groups, write_report
@@ -83,7 +84,8 @@ def test_pib_record_keeps_airport_count_and_flags_the_restatement(env):
     settings, db = env
     run(settings, db, Site({PIB: PIB_HTML}), ["pib-2331200"])
     rows = records(db, source_id="pib-2331200")
-    body = " ".join(r.body for r in rows)
+    assert {r.status for r in rows if r.record_type == STAT} == {"pending_review"}  # structured figures: approval only
+    body = " ".join(r.body for r in rows if r.record_type != STAT)
     assert "39 domestic airports" in body and "million" not in body
     assert any("coverage fact restated" in (r.review_reason or "") for r in rows)
     assert {r.status for r in rows} == {"pending_review"}  # consequential: never auto-approved
@@ -92,7 +94,9 @@ def test_pib_record_keeps_airport_count_and_flags_the_restatement(env):
 # --------------------------------------------------------------------------- preservation
 def test_sync_never_touches_reviewed_supplements_or_approved_corpus(env):
     settings, db = env
-    with db.session() as s:
+    from tests.conftest import owner_database
+
+    with owner_database(db).session() as s:  # reviewed supplements are written by the operator, never by sync
         s.add(KnowledgeRevision(topic="international_trial", source_id="pib-2331200", digest="d" * 64, status="published",
                                 risk="high", metadata_json={"claim": "reviewed", "published": "2026-11-01"},
                                 retrieved_at=utcnow(), reviewer="operator"))

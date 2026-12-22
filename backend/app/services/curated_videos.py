@@ -1,5 +1,6 @@
 """Manually reviewed public instructional links. Review and disable obsolete entries here."""
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.rag.query import normalize_query, query_intent
@@ -53,7 +54,8 @@ _CREDENTIAL = re.compile(r"\b(?:credential\w*|identity)\b")
 _CONTEXTUAL = re.compile(
     r"(?:(?:can|could|would) you )?(?:please )?(?:show|send|share)(?: me)? (?:a |the |an )?(?:video|tutorial)"
     r"(?: (?:for|about|on) (?:that|this|it))?|(?:is there )?(?:a |the )?video(?: for (?:that|this|it))?|"
-    r"(?:क्या )?(?:इसका |इसके लिए )?(?:वीडियो|विडियो)(?: है| show| दिखाओ)?|(?:iska |iske liye )?video (?:dikhao|dikha do)"
+    r"(?:क्या )?(?:इसका |इसके लिए )?(?:वीडियो|विडियो)(?: है| show| दिखाओ)?|"
+    r"(?:iska |iske liye )?video (?:dikhao|dikha do|show)|(?:is there |क्या )?(?:any|koi|कोई) (?:video|वीडियो)(?: hai| है)?(?: kya)?"
 )
 _SEARCH_TERMS = {v.id: tuple(normalize_query(p) for p in v.phrases) for v in VIDEOS}
 
@@ -62,12 +64,22 @@ def contextual_request(question: str) -> bool:
     return bool(_CONTEXTUAL.fullmatch(normalize_query(question).strip(" ?।.!")))
 
 
-def recommend(question: str, previous: str | None = None) -> Video | None:
-    q = normalize_query(question)
-    if previous and contextual_request(question):
-        if not assess_input(previous).domain_related:
+def recommend(question: str, earlier: Sequence[str] = ()) -> Video | None:
+    """`earlier`: the passenger's own previous questions, newest first. "Can you show me a video?" names no
+    subject, so the newest one with a tutorial decides. A question without one (e.g. "What if I don't have
+    Aadhaar?") is skipped, but an unrelated or excluded topic ends the search: an older subject would be wrong."""
+    if not earlier or not contextual_request(question):
+        return _match(normalize_query(question))
+    for prior in earlier:
+        q = normalize_query(prior)
+        if not assess_input(prior).domain_related or _EXCLUDED.search(q):
             return None
-        q = normalize_query(previous)
+        if video := _match(q):
+            return video
+    return None
+
+
+def _match(q: str) -> Video | None:
     if _EXCLUDED.search(q) or (_DELETE.search(q) and re.search(r"\b(?:account|profile)\b|खाता", q)):
         return None
     intent = query_intent(q)

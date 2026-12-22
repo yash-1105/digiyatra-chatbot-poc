@@ -189,8 +189,8 @@ def test_production_configuration_is_validated(tmp_path):
                    database_url=f"sqlite:///{tmp_path}/x.db")
     problems = " ".join(bad.production_problems())
     assert "CORS_ORIGINS" in problems and "COOKIE_SECURE" in problems and "ADMIN_ALLOWED_ORIGINS" in problems
-    assert "PostgreSQL" in problems
-    good = Settings(_env_file=None, environment="production", cors_origins=[],
+    assert "PostgreSQL" in problems and "PROXY_SHARED_SECRET" in problems
+    good = Settings(_env_file=None, environment="production", cors_origins=[], proxy_shared_secret="synthetic-secret",
                     admin_allowed_origins=["https://digiyatra-poc.vercel.app"], database_url="postgres://u:p@db.internal:5432/app")
     assert good.production_problems() == [] and good.secure_cookies
     assert good.database_url == "postgresql+psycopg://u:p@db.internal:5432/app"

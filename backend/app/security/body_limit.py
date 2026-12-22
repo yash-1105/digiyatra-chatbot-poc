@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 
 
+class _TooLarge(Exception):
+    """Raised from receive() once a streamed body passes the limit."""
+
+
 class BodySizeLimitMiddleware:
     def __init__(self, app, max_bytes: int) -> None:
         self.app = app
@@ -38,17 +42,22 @@ class BodySizeLimitMiddleware:
                 received += len(message.get("body", b""))
                 if received > self.max_bytes:
                     too_large = True
-                    return {"type": "http.disconnect"}
+                    raise _TooLarge  # a body without Content-Length: stop reading and answer 413
             return message
 
         started = False
 
         async def tracking_send(message):
             nonlocal started
+            if too_large:
+                return  # the application's own error response for the aborted body is replaced by the 413
             if message["type"] == "http.response.start":
                 started = True
             await send(message)
 
-        await self.app(scope, limited_receive, tracking_send)
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except _TooLarge:
+            pass
         if too_large and not started:
             await self._reject(send)

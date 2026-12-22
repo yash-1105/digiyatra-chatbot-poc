@@ -24,11 +24,32 @@ from app.services.curated_videos import VIDEOS, recommend
     ("How do I register with a Driving Licence?", None, None),
 ])
 def test_match_curated_video(question, previous, expected):
-    item = recommend(question, previous)
+    item = recommend(question, [previous] if previous else [])
     assert (item.id if item else None) == expected
     if item:
         assert item in VIDEOS and item.enabled
         assert item.url.startswith("https://www.youtube.com/watch?v=")
+
+
+@pytest.mark.parametrize(("earlier", "expected"), [  # newest first
+    (["What if I don't have Aadhaar?", "Can I do that using DigiLocker?", "How do I register for Digi Yatra?"], "registration"),
+    (["क्या आधार ज़रूरी है?", "How do I register using DigiLocker?"], "digilocker"),
+    (["How does the international trial work?", "How do I register for Digi Yatra?"], None),  # the subject changed
+    (["What is the weather in Delhi?", "How do I register for Digi Yatra?"], None),
+])
+def test_video_request_finds_the_latest_subject_with_a_tutorial(earlier, expected):
+    for request in ("Can you show me a video?", "वीडियो दिखाओ", "video dikhao", "koi video hai kya?", "क्या कोई वीडियो है?"):
+        item = recommend(request, earlier)
+        assert (item.id if item else None) == expected
+
+
+def test_video_follow_up_works_without_collected_videos(app_factory):
+    """Production has no API-collected video records: the reviewed links must carry the whole flow."""
+    client = app_factory()
+    for question in ("How do I register for Digi Yatra?", "What if I don't have Aadhaar?", "Can you show me a video?"):
+        body = client.post("/api/v1/chat", json={"message": question, "conversation_id": "video-chain-1"}).json()
+    assert body["status"] == "answered"
+    assert [s["url"] for s in body["sources"]] == ["https://www.youtube.com/watch?v=-nlJBCwg0nM"]
 
 
 def test_recommendation_uses_same_allowlist_for_three_providers_and_preserves_answer(app_factory):
@@ -38,7 +59,7 @@ def test_recommendation_uses_same_allowlist_for_three_providers_and_preserves_an
     source_status = service._response(ChatRequest(message=question, conversation_id="test-video"), "Grounded answer", "answered")
     for provider in ("sarvam", "anthropic", "novita"):
         req = ChatRequest(message=question, conversation_id="test-video", provider=provider)
-        value = service._recommend_video(req, assess_input(question), source_status, None)
+        value = service._recommend_video(req, assess_input(question), source_status)
         assert value.answer == source_status.answer
         assert len(value.sources) == 1
         assert value.sources[0].source_type == "curated_video"

@@ -53,6 +53,12 @@ def enforce_retention(app: FastAPI) -> None:
             retention.purge(app.state.db)
         except Exception as exc:  # noqa: BLE001 - the request-time check keeps hiding lapsed data
             log.error("YouTube retention clean-up failed error=%s (will retry)", type(exc).__name__)
+        if app.state.settings.analytics_retention_enabled:  # owner-approved period only (off by default)
+            from app.services import analytics_retention
+            try:
+                analytics_retention.purge(app.state.db, app.state.settings.analytics_retention_months)
+            except Exception as exc:  # noqa: BLE001 - retried on the next pass
+                log.error("analytics retention failed error=%s (will retry)", type(exc).__name__)
     if app.state.published_knowledge is not None:  # also picks up deletions made by the sync job
         app.state.published_knowledge.refresh()
 

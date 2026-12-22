@@ -10,15 +10,18 @@ Date: 2026-12-22 · Branch: `feature/privacy-guardrails` · Status: implemented 
 | A personal data screener before chatbot processing | Added in the browser (before sending) and in the backend (authoritative, before any other processing). |
 | Stronger privacy and security guardrails | Input, retrieved text, provider requests, answers, logs and AI spending are covered, identically for all three providers. |
 
-**Measured accuracy.** On 400 unseen synthetic messages the screener detected 163 of 200 that contained personal data (81.5%) and wrongly rejected 5 of 200 ordinary ones (2.5%). It caught 91% of identifiers typed plainly and 63% of deliberately disguised ones.
+**Measured accuracy (current version, VAPT remediation, `docs/VAPT_REPORT.md`).** On a fresh, sealed set of 720 synthetic messages in English, Hindi and Hinglish, scored once and never used for tuning, the screener detected 491 of 510 messages with personal data (**96.3%**). It wrongly rejected 6 of 210 ordinary messages (**2.9%**). It caught **99.2%** of plainly typed identifiers and **94.0%** of deliberately disguised ones. Four of the six rejected ordinary messages give only the last four digits of a card or Aadhaar number, which the current policy blocks on purpose (section 5).
+
+*Earlier measurement (commit ff6020a):* on 400 unseen synthetic messages, 163 of 200 (81.5%) were detected, with 5 of 200 (2.5%) false positives; 91% of plain and 63% of disguised identifiers were caught.
 
 **Automated detection cannot guarantee that every form of personal information is found.** The notices asking passengers not to share personal details remain necessary.
 
 **Decisions needed before launch**
 
 1. Set and confirm data retention with each AI provider, starting with Sarvam (section 9).
-2. Decide how long anonymous analytics rows are kept (section 8).
-3. Approve deployment. The backend must go first (section 10).
+2. Approve the analytics retention period. Deletion is implemented, with a proposed 13 months, and stays off until approved (section 8).
+3. Decide whether a masked "last four digits" mention should still be rejected (section 5).
+4. Approve deployment. The backend must go first (section 10).
 
 ## 2. Weaknesses found
 
@@ -149,6 +152,35 @@ Also checked on the final version:
 - 1,917 texts from the project's existing question sets: 3 rejected, all containing a synthetic Aadhaar number.
 - Browser and backend agree on all 2,888 texts compared.
 
+### Accuracy after the VAPT remediation (set 3)
+
+The 37 misses from set 2 were studied by type of mistake, not by copying their text. A separate 600-message development set was written to tune against, and a fresh 720-message set (set 3) was written and sealed (SHA-256 recorded) before tuning started. Set 3 was opened once, on 2026-12-22, for the result below. It is used up, so a new measurement needs a new set.
+
+| Set 3, first run (720) | Detected | 95% interval | Target | Commit ff6020a on the same set |
+|---|---|---|---|---|
+| All messages with personal data (510) | **491 (96.3%)** | 94.3–97.6% | ≥ 95% | 453 (88.8%) |
+| Plainly formatted identifiers (240) | **238 (99.2%)** | 97.0–99.8% | ≥ 98% | 230 (95.8%) |
+| Disguised identifiers (150) | **141 (94.0%)** | 89.0–96.8% | ≥ 90% | 126 (84.0%) |
+| In context, no identifier format (80) | 72 (90.0%) | 81.5–94.8% | – | 62 (77.5%) |
+| Split over several messages (40) | 40 (100%) | 91.2–100% | – | 35 (87.5%) |
+| Ordinary messages wrongly rejected (210) | **6 (2.9%)** | 1.3–6.1% | < 3% | 6 (2.9%) |
+
+By language: English 97.4%, Hindi 94.5%, Hinglish 96.1% detected. False positives: English 4.2%, Hinglish 3.2%, Hindi 0%. The priority identifiers (phone, Aadhaar and Virtual ID, passport, PAN, driving licence, OTP, PNR, email, bank account, IFSC, card and UPI) were detected 99.1% of the time when typed plainly and 94.4% when disguised. Median screening time is 0.48 ms per message (p95 0.93 ms).
+
+All four numeric targets were met on this run. The false-positive result is only just below 3%, and its interval reaches 6.1%. Four of the six false positives are a masked "last four digits" mention. The current policy rejects these deliberately: the earlier test set expects them to be blocked, so that expectation was not changed. Without them, 2 of 206 ordinary messages (1.0%) were rejected. Whether a masked last-4 mention should be allowed is an owner decision. The 19 misses fall into four groups:
+- 9 disguised identifiers: 2 IFSC, 2 passport, and one each of phone, driving licence, PAN, voter ID and card.
+- 4 names given without identifying wording.
+- 4 contextual details: PIN, boarding pass, address and date of birth.
+- 2 plainly written PNRs.
+
+**Zero leakage when detected.** This was tested in the API and the browser for all three providers: a detected message returns HTTP 422 without repeating the value. No provider request is made. Nothing is written to the database, cache, conversation memory or browser history. The log records category names only. A crash inside the screener rejects the request (HTTP 500) with the same guarantees (`tests/unit/test_vapt_regressions.py`).
+
+**What changed.** The screener is still deterministic rules (no model). It adds a list of common Indian given and family names, with public-figure and place exclusions, used only near identifying wording or in name form. It also handles mixed spoken and written digits, `#at#`/`#dot#` emails, labelled DL parts, IFSC, OTP wording in Hindi and Hinglish, digit runs continued over messages, and PIN versus postal-code wording. Answer screening no longer joins numbers across long answers. Two inherited patterns could take seconds on hostile text (ReDoS). They were bounded, and a timing test covers them.
+
+**Checksums.** Luhn (cards) and Verhoeff (Aadhaar) are used to *classify* a number, not to accept it. On the development set, requiring a valid Verhoeff check would have missed 4 of 24 plainly typed Aadhaar values (17%), and a mistyped number is still personal data. A fail-closed screener therefore rejects identifier-shaped values whatever their checksum.
+
+**Regression checks.** These are not accuracy results, because the sets were used before. Sets 1 and 2 now detect 207/210 and 193/200 with no false positives. Across 1,488 ordinary questions from the project's question sets, 4 were rejected (0.27%), and 3 of those contain a synthetic Aadhaar number. Browser and backend decide identically on 3,059 texts.
+
 ### Alternatives considered
 
 | On set 2 | Detected | False positives | Time per message | Installed size |
@@ -158,7 +190,7 @@ Also checked on the final version:
 | Presidio without person names | 25% | 3% | 6.4 ms | about 300 MB |
 | **New screener, first run** | **81.5%** | **2.5%** | **0.15 ms** | **32 KB of rules** |
 
-Presidio was not adopted. The first three rows checked only the last message, so the 20 split identifiers count against them. Presidio was used without custom rules, so a tuned setup could do better.
+Presidio was not adopted. The first three rows checked only the last message, so the 20 split identifiers count against them. Presidio was used without custom rules, so a tuned setup could do better. It was not measured again during the VAPT: the rule screener now meets the targets, with 0.5 ms per message and no model to install, so Presidio would add about 300 MB and roughly ten times the latency without a measured gain.
 
 ### Application tests
 
@@ -220,7 +252,7 @@ Production was not accessed. Recommended after approval:
 | Risk | Recommendation |
 |---|---|
 | Undetected personal data reaches a provider | Agree zero or minimal retention with each provider (section 9) |
-| Analytics rows have no retention limit | Set one, for example 13 months, with a scheduled deletion |
+| Analytics rows have no retention limit | Implemented: `ANALYTICS_RETENTION_MONTHS` (proposed 13), off until the owner approves (`ANALYTICS_RETENTION_ENABLED=true`). Preview with `python -m app.cli analytics-retention --dry-run`. It deletes conversations, events, feedback, usage rows, gap counters and ended admin sessions older than the period, in the API's hourly sweep. |
 | Platform logs may contain IP addresses | Set the shortest practical retention |
 | Shared devices keep 7 days of history | Keep the notice and the clear button |
 | The AI call limit is per process | Also set spending limits with each provider |
@@ -247,3 +279,4 @@ Nothing was deployed. When approved:
 3. Set `AI_CALLS_PER_HOUR` to suit expected traffic.
 4. API change: `pii_redacted` and `redacted_message` were removed from the chat response, and HTTP 422 `personal_data_detected` was added.
 5. To change a rule, edit both rule files identically, then run `tests/unit/test_privacy.py`.
+6. Since the VAPT, **production refuses to start without `PROXY_SHARED_SECRET`** (the current Vercel and Railway setup already has it), and `scripts/start.sh` runs uvicorn with `--no-proxy-headers`. See `docs/VAPT_REPORT.md` (VAPT-01).

@@ -109,6 +109,25 @@ def cmd_index(settings) -> None:
           f"from {meta['document_count']} documents into {settings.index_dir}")
 
 
+def cmd_analytics_retention(settings, dry_run: bool) -> int:
+    from app.db.session import Database
+    from app.services import analytics_retention
+
+    if not dry_run and not settings.analytics_retention_enabled:
+        print("Analytics retention is not enabled. After the owner approves the period, set ANALYTICS_RETENTION_ENABLED=true "
+              f"(ANALYTICS_RETENTION_MONTHS={settings.analytics_retention_months}); use --dry-run to preview.")
+        return 3
+    db = Database(settings.database_url)
+    try:
+        if not db.is_migrated():
+            print("Database is not initialised. Run `python -m app.cli db-upgrade` first.")
+            return 3
+        print(json.dumps(analytics_retention.purge(db, settings.analytics_retention_months, dry_run=dry_run), indent=2))
+        return 0
+    finally:
+        db.engine.dispose()
+
+
 def create_admin(
     settings, email: str, reset: bool, prompt: Callable[[str], str] = getpass.getpass, out=print
 ) -> int:
@@ -116,7 +135,7 @@ def create_admin(
     from app.db.session import Database
     from app.services.auth import AuthService, validate_new_password
 
-    db = Database(settings.database_url)
+    db = Database(settings.migration_database_url or settings.database_url)  # accounts: schema owner only
     if not db.is_migrated():
         out("Database is not initialised. Run `python -m app.cli db-upgrade` first.")
         return 2
@@ -367,6 +386,8 @@ def main(argv: list[str] | None = None) -> None:
     rb.add_argument("--to", type=int, help="Publication id (default: the previous one)")
     ops = sub.add_parser("ops-report")
     ops.add_argument("--days", type=int, default=7)
+    ar = sub.add_parser("analytics-retention", help="Delete analytics older than ANALYTICS_RETENTION_MONTHS (needs owner approval)")
+    ar.add_argument("--dry-run", action="store_true", help="Only count what would be deleted")
     yt = sub.add_parser("youtube-retention", help="Delete overdue YouTube API data and report its deadlines")
     yt.add_argument("--delete-all", action="store_true", help="Delete ALL YouTube API-derived metadata now")
     for name in ("sync-status", "sync-pending", "sync-publish"):
@@ -460,8 +481,19 @@ def main(argv: list[str] | None = None) -> None:
         from app.db.migrate import upgrade
 
         (settings.index_dir.parent).mkdir(parents=True, exist_ok=True)  # backend/data for the SQLite file
-        upgrade(settings.database_url)
+        url = settings.migration_database_url or settings.database_url
+        upgrade(url)
         print("Database schema is up to date.")
+        if settings.migration_database_url and settings.db_runtime_role:
+            from app.db import privileges
+            from app.db.session import make_engine
+
+            engine = make_engine(url)
+            try:
+                n = privileges.apply(engine, settings.db_runtime_role, settings.db_sync_role)
+            finally:
+                engine.dispose()
+            print(f"Least-privilege grants applied ({n} statements).")
     elif args.cmd.startswith("knowledge-"):
         from pathlib import Path
 
@@ -524,6 +556,8 @@ def main(argv: list[str] | None = None) -> None:
             db.engine.dispose()
     elif args.cmd.startswith("sync-") or args.cmd in ("ops-report", "youtube-retention"):
         sys.exit(cmd_sync(settings, args))
+    elif args.cmd == "analytics-retention":
+        sys.exit(cmd_analytics_retention(settings, args.dry_run))
     elif args.cmd == "create-admin":
         if not sys.stdin.isatty():
             sys.exit("create-admin must be run in an interactive terminal (the password is typed privately).")
