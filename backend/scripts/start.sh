@@ -1,8 +1,12 @@
 #!/bin/sh
 # Container start-up (Railway). Idempotent: safe on every restart/redeploy.
 set -eu
-echo "[start] applying database migrations"
-python -m app.cli db-upgrade
+# RUN_MIGRATIONS=0 (self-hosted Compose): a separate one-shot service migrates with the schema-owner login, so the
+# running API never holds those credentials.
+if [ "${RUN_MIGRATIONS:-1}" = "1" ]; then
+  echo "[start] applying database migrations"
+  python -m app.cli db-upgrade
+fi
 echo "[start] ensuring knowledge index (rebuilds from the bundled approved corpus if missing/stale)"
 python -m app.cli ensure-index
 echo "[start] serving on ${HOST:-0.0.0.0}:${PORT:-8000}"

@@ -10,6 +10,10 @@
 **/.env.*
 !**/.env.example
 
+# Self-hosted deployment: generated credentials and encrypted backups.
+deploy/selfhost/secrets/
+deploy/selfhost/backups/
+
 # Private knowledge originals: unapproved drafts, reviewer comments, document metadata.
 # Keep them locally (transfer via SFTP); production uses knowledge/deploy only.
 knowledge/raw/

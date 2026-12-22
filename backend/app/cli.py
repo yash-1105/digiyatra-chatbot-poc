@@ -17,6 +17,7 @@
     python -m app.cli sync-status | sync-pending | sync-publish
     python -m app.cli sync-enable ID | sync-disable ID | sync-import ID --file CAPTURE
     python -m app.cli sync-review RECORD verified|rejected|revoked --reviewer NAME
+    python -m app.cli production-import FILE [--dry-run] | production-verify FILE   self-hosting migration
     python -m app.cli create-admin [--email admin@gmail.com] [--reset-password]
                                              create the administrator; prompts for the password (not echoed)
 """
@@ -107,6 +108,29 @@ def cmd_index(settings) -> None:
     meta = index.meta()
     print(f"Indexed {n} chunks ({len(chunks)} approved corpus + {len(documents)} verified official records) "
           f"from {meta['document_count']} documents into {settings.index_dir}")
+
+
+def cmd_production(settings, args) -> int:
+    from pathlib import Path
+
+    from app.db.session import Database
+    from app.sync.production_transfer import import_production, verify_production
+
+    db = Database(settings.migration_database_url or settings.database_url)
+    try:
+        if args.cmd == "production-verify":
+            result = verify_production(db, Path(args.bundle))
+            print(json.dumps(result, indent=2))
+            return 0 if result["ok"] else 1
+        print(json.dumps(import_production(db, Path(args.bundle), dry_run=args.dry_run), indent=2, ensure_ascii=False))
+        if not args.dry_run:
+            print("Imported, not published. Run `sync-publish`, then `production-verify`.")
+        return 0
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"Production import stopped: {exc}")
+        return 1
+    finally:
+        db.engine.dispose()
 
 
 def cmd_analytics_retention(settings, dry_run: bool) -> int:
@@ -413,6 +437,10 @@ def main(argv: list[str] | None = None) -> None:
     iv.add_argument("--file", required=True, help="Text file with official YouTube video URLs (one per line)")
     ex = sub.add_parser("sync-export")
     ex.add_argument("--out", required=True, help="Private bundle path (e.g. ../.cache/exports/official.json)")
+    pi = sub.add_parser("production-import", help="Import reviewed production knowledge into a NEW self-hosted database")
+    pi.add_argument("bundle")
+    pi.add_argument("--dry-run", action="store_true")
+    sub.add_parser("production-verify", help="Compare the active publication with a production export").add_argument("bundle")
     ib = sub.add_parser("sync-import-bundle")
     ib.add_argument("bundle")
     ib.add_argument("--dry-run", action="store_true")
@@ -556,6 +584,8 @@ def main(argv: list[str] | None = None) -> None:
             db.engine.dispose()
     elif args.cmd.startswith("sync-") or args.cmd in ("ops-report", "youtube-retention"):
         sys.exit(cmd_sync(settings, args))
+    elif args.cmd in ("production-import", "production-verify"):
+        sys.exit(cmd_production(settings, args))
     elif args.cmd == "analytics-retention":
         sys.exit(cmd_analytics_retention(settings, args.dry_run))
     elif args.cmd == "create-admin":

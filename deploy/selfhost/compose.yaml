@@ -1,0 +1,164 @@
+# Digi Yatra self-hosted stack. See docs/HOSTINGER_DEPLOYMENT_GUIDE.md.
+#   scripts/prepare_selfhost_release.sh <public-host>   (no privileges; writes .env and the build contexts in .cache/)
+#   docker compose build && docker compose up -d
+# Only the frontend publishes a port, and only on loopback. Images are built here and never pulled or pushed: the
+# backend image contains the private approved corpus.
+name: digiyatra
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+x-app-env: &app-env
+  ENVIRONMENT: production
+  RUN_MIGRATIONS: "0"
+  LOG_LEVEL: INFO
+  LOG_CHAT_CONTENT: "false"
+  EMBEDDING_PROVIDER: lexical
+  CORS_ORIGINS: "[]"
+  # Pages are collected only by knowledge-sync, and a person approves every publication.
+  KNOWLEDGE_AUTO_PUBLISH_ENABLED: "false"
+  OFFICIAL_KNOWLEDGE_SERVING_ENABLED: "true"
+
+services:
+  db:
+    <<: *defaults
+    image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+    env_file: [{path: secrets/db.env, format: raw}]
+    environment:
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/10-digiyatra.sh:/docker-entrypoint-initdb.d/10-digiyatra.sh:ro
+      - ../../backend/deploy/postgres/bootstrap.sql:/opt/digiyatra/bootstrap.sql:ro
+    networks: [data]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    shm_size: 128m
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: the temporary server used during first initialisation listens on its socket only.
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "dy_runtime", "-d", "digiyatra"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+  # One-shot: schema migrations and grants, with the schema-owner login that no running service holds.
+  migrate:
+    <<: *defaults
+    image: digiyatra-backend:${DY_RELEASE:?run scripts/prepare_selfhost_release.sh}
+    pull_policy: never
+    restart: "no"
+    command: ["python", "-m", "app.cli", "db-upgrade"]
+    env_file: [{path: secrets/migrate.env, format: raw}]
+    environment:
+      <<: *app-env
+      DB_RUNTIME_ROLE: dy_runtime
+      DB_SYNC_ROLE: dy_sync
+    networks: [data]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 512m
+    healthcheck: {disable: true}
+    depends_on:
+      db: {condition: service_healthy}
+
+  backend:
+    <<: *defaults
+    build:
+      context: ../../.cache/railway-context   # audited allow-list copy made by scripts/make_railway_context.sh
+      dockerfile: backend/Dockerfile
+    image: digiyatra-backend:${DY_RELEASE:?}
+    pull_policy: never
+    env_file: [{path: secrets/backend.env, format: raw}]
+    environment:
+      <<: *app-env
+      ADMIN_ALLOWED_ORIGINS: '["https://${DY_PUBLIC_HOST:?}"]'
+      TRUSTED_PROXIES: "[]"
+      OFFICIAL_SOURCE_LOOKUP_ENABLED: "false"
+      # Compare these with "production_settings_changed_from_default" in the production export before go-live.
+      KNOWLEDGE_ENRICHMENT_ENABLED: ${KNOWLEDGE_ENRICHMENT_ENABLED:-true}
+      CONVERSATIONAL_ANSWERS_ENABLED: ${CONVERSATIONAL_ANSWERS_ENABLED:-true}
+      SARVAM_MAX_TOKENS: ${SARVAM_MAX_TOKENS:-900}
+      AI_CALLS_PER_HOUR: ${AI_CALLS_PER_HOUR:-200}
+      # Deletion of old analytics. Set to true in .env only after the owner has approved the 13-month period.
+      ANALYTICS_RETENTION_ENABLED: ${ANALYTICS_RETENTION_ENABLED:-false}
+      ANALYTICS_RETENTION_MONTHS: "13"
+    volumes:
+      - index:/data
+    networks: [data, app]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 1536m
+    cpus: 1.5
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+
+  frontend:
+    <<: *defaults
+    build:
+      context: ../../.cache/selfhost/${DY_RELEASE:?}/frontend
+      args: {BACKEND_URL: "http://backend:8000"}
+    image: digiyatra-frontend:${DY_RELEASE:?}
+    pull_policy: never
+    env_file: [{path: secrets/frontend.env, format: raw}]
+    environment:
+      BACKEND_URL: http://backend:8000
+      CLIENT_IP_HEADER: x-real-ip     # Nginx overwrites this header with the connection's address
+      SITE_HOSTS: ${DY_PUBLIC_HOST:?}
+    ports:
+      - "127.0.0.1:${DY_FRONTEND_PORT:-18740}:3000"
+    networks: [app]
+    read_only: true
+    tmpfs: [/tmp, /app/.next/cache]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+    depends_on:
+      backend: {condition: service_healthy}
+
+  # Every Sunday 03:00 IST. A database lease keeps runs from overlapping; no AI provider or YouTube keys here.
+  knowledge-sync:
+    <<: *defaults
+    image: digiyatra-backend:${DY_RELEASE:?}
+    pull_policy: never
+    command: ["python", "-m", "app.scheduler"]
+    init: true
+    env_file: [{path: secrets/sync.env, format: raw}]
+    environment:
+      <<: *app-env
+      OFFICIAL_SOURCE_LOOKUP_ENABLED: "true"
+      SYNC_WEEKLY_DAYS: "7"
+      SYNC_FORTNIGHTLY_DAYS: "14"
+    networks: [data, app]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 100
+    healthcheck: {disable: true}
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+networks:
+  data: {internal: true}   # PostgreSQL only; no route to the internet
+  app: {}                  # frontend -> backend, and outbound HTTPS to the AI providers and official sources
+
+volumes:
+  pgdata: {}
+  index: {}

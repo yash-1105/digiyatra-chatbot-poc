@@ -25,6 +25,8 @@ const backendUrl = (process.env.BACKEND_URL ?? "http://127.0.0.1:8000").replace(
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Self-hosted image only (frontend/Dockerfile): a minimal server bundle. Unset on Vercel.
+  output: process.env.NEXT_OUTPUT === "standalone" ? "standalone" : undefined,
   experimental: {
     // Sarvam-105B answers can take a while; keep the proxy open longer than the client timeout.
     proxyTimeout: 130_000,

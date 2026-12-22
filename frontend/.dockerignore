@@ -1,0 +1,10 @@
+node_modules
+.next
+.npmrc
+.env*
+.vercel
+screenshots
+scripts
+*.log
+*.tsbuildinfo
+*.md
