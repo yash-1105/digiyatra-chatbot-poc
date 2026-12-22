@@ -15,15 +15,16 @@ Browser ─HTTPS─► Nginx (shared, own site file: TLS, pilot password, rate l
 
 | Service | Image | Networks | Credentials it holds | Limits |
 |---|---|---|---|---|
-| `db` | PostgreSQL 16, pinned by digest | `data` (internal) | role passwords for first start | 512 MB, 1 CPU |
-| `migrate` | backend image, runs once per `up` | `data` | schema owner | 512 MB |
-| `backend` | `backend/Dockerfile` | `data`, `app` | runtime role, AI keys, proxy secret | 1.5 GB, 1.5 CPU |
-| `frontend` | `frontend/Dockerfile` | `app` | proxy secret | 512 MB, 1 CPU |
-| `knowledge-sync` | backend image | `data`, `app` | sync role only | 1 GB, 1 CPU |
+| `db` | PostgreSQL 16, pinned by digest | `data` (internal) | role passwords for first start | 512 MB, 0.5 CPU |
+| `migrate` | backend image, runs once per `up` | `data` | schema owner | 512 MB, 0.5 CPU |
+| `backend` | `backend/Dockerfile` | `data`, `app` | runtime role, AI keys, proxy secret | 1.5 GB, 1 CPU |
+| `frontend` | `frontend/Dockerfile` | `app` | proxy secret | 512 MB, 0.5 CPU |
+| `knowledge-sync` | backend image | `data`, `app` | sync role only | 1 GB, 0.5 CPU |
 
 - Compose project `digiyatra`, with its own networks and the volumes `digiyatra_pgdata` and `digiyatra_index`.
 - Only the frontend publishes a port, and only on loopback. PostgreSQL's superuser is refused over the network.
 - Containers drop all capabilities (PostgreSQL gets back the five it needs to start), cannot gain privileges, run the application from a read-only file system and rotate their logs (5 × 10 MB each).
+- Together the running services can use at most 2.5 CPUs and 3.5 GB. When the server is busy, other containers get four times their CPU share, and if memory runs out the kernel ends these containers first.
 - Images are built on the server and never pulled or pushed: the backend image contains the private approved corpus.
 
 ## 1a. Public address
@@ -46,26 +47,36 @@ A site on the parent host name counts as "same site" in browsers. The applicatio
 
 ## 2. Before you start
 
-You need a root shell, Docker with Compose 2.30 or later, and the host name from §1a. List the other applications' addresses, one per line, in the git-ignored file `.cache/selfhost/neighbours.txt`. Then record their state **before building anything**:
+You need a root shell, Docker with Compose 2.30 or later and Buildx, 15 GB of free disk, and the host name from §1a. List the other applications' addresses, one per line, in the git-ignored file `.cache/selfhost/neighbours.txt`.
+
+**2a. Package the release**, as the project user, from a clean and pushed commit:
 
 ```bash
-cd /path/to/project/deploy/selfhost
-bin/publish-site.sh baseline        # read-only: answers, certificates, containers with start times, Nginx file checksums
+scripts/prepare_selfhost_release.sh digiyatra.srvNNNNNNN.hstgr.cloud     # the last line is the package's SHA-256
+```
+
+**2b. Install it in a folder that only root can write to.** Root must never run or build files that another account can change. As root:
+
+```bash
+REL=<release>; SHA=<sha256 from 2a>
+cp /path/to/project/.cache/selfhost/digiyatra-$REL.tar.gz /root/
+echo "$SHA  /root/digiyatra-$REL.tar.gz" | sha256sum -c && mkdir -m 700 /opt/digiyatra && tar -xzf /root/digiyatra-$REL.tar.gz --no-same-owner -C /opt/digiyatra
+chmod 700 /opt/digiyatra && cd /opt/digiyatra/deploy/selfhost && ls
+```
+
+Copy first, then check: the checked file is then the one that is unpacked. **All later root commands run in `/opt/digiyatra/deploy/selfhost`.**
+
+**2c. Record the other applications**, before building anything:
+
+```bash
+bin/publish-site.sh baseline        # read-only: answers, certificates, containers with start times, listening processes, Nginx file checksums
 docker network ls -q | wc -l        # Docker's default address pools allow about 30 networks; this adds 2
 ss -ltn | grep ':18740 ' || echo "port 18740 is free"
 ```
 
 `bin/publish-site.sh compare` repeats the comparison at any time. If somebody changes another application on purpose in the meantime, move `/root/digiyatra-baseline.txt` away and record again.
 
-## 3. Prepare and build (no public exposure)
-
-As the project user, from a clean commit:
-
-```bash
-scripts/prepare_selfhost_release.sh digiyatra.srvNNNNNNN.hstgr.cloud
-```
-
-As root, in `deploy/selfhost`:
+## 3. Keys and images (no public exposure)
 
 ```bash
 bin/init-secrets.sh                            # generates all passwords; prints none
@@ -73,10 +84,14 @@ bin/set-provider-key.sh SARVAM_API_KEY         # each asks at a hidden prompt
 bin/set-provider-key.sh ANTHROPIC_API_KEY
 bin/set-provider-key.sh ANTHROPIC_WORKSPACE_ID # only if your Anthropic key needs it
 bin/set-provider-key.sh NOVITA_API_KEY
-docker compose config -q && docker compose build
+cut -d= -f1 secrets/backend.env                # names only
+bin/build.sh
+bin/publish-site.sh compare                    # must say "Unchanged"
 ```
 
-`secrets/` belongs to root (mode 700, files 600). Use keys issued for this deployment only, so they can be revoked separately. Never run `docker compose config` without `-q`: it prints the secrets. To check that a key is stored without showing it: `cut -d= -f1 secrets/backend.env`.
+`secrets/` belongs to root (mode 700, files 600). Use keys issued for this deployment only, so they can be revoked separately. Never run `docker compose config` without `-q`: it prints the secrets.
+
+`bin/build.sh` builds in a temporary builder limited to 1.5 CPUs and 3 GB, and removes that builder and its cache afterwards. Don't use a plain `docker compose build` on a shared server: it has no limit.
 
 | Where | Names |
 |---|---|
@@ -91,18 +106,21 @@ The published official documents and the aviation statistics exist **only in the
 **4a. Export (read-only), from a computer signed in to the Railway CLI.** The script opens one read-only transaction. It never reads administrators, sessions, conversations or analytics, and it exports only the active publication and the published supplements.
 
 ```bash
-curl -fsSO https://raw.githubusercontent.com/yash-1105/digiyatra-chatbot-poc/<branch-or-main>/deploy/selfhost/export_production_knowledge.py
-railway ssh --service <backend-service> -- python - < export_production_knowledge.py > production-knowledge.txt
+curl -fsSO https://raw.githubusercontent.com/yash-1105/digiyatra-chatbot-poc/<commit>/deploy/selfhost/export_production_knowledge.py
+shasum -a 256 export_production_knowledge.py      # compare with the same file in the reviewed release
+railway login && railway link                     # choose the existing project, production and the backend service
+railway ssh -- python - < export_production_knowledge.py > production-knowledge.txt
+head -1 production-knowledge.txt; tail -1 production-knowledge.txt     # BEGIN and END markers
 ```
 
-This command hasn't been run against production yet. If your CLI version doesn't pass standard input on, the file stays empty and nothing has changed: use `railway ssh config` and copy the script with `scp` instead.
+The first `railway ssh` may ask to register an SSH key. This command hasn't been run against production yet, and Railway's documentation doesn't say that a piped file reaches the remote command. If the result is empty, nothing has changed: use `railway ssh config --alias dy-export`, then `scp export_production_knowledge.py dy-export:/tmp/` and `railway ssh -- python /tmp/export_production_knowledge.py > production-knowledge.txt`.
 
-It prints a one-line summary. Expected when this guide was written: **141 published records (7 documents and 134 statistics)**, publication 1, schema `0008_evidence_tiers`. Copy the file privately to the server as `knowledge/imports/production-knowledge.txt` (that folder is ignored by Git).
+It prints a one-line summary. Expected when this guide was written: **141 published records (7 documents and 134 statistics)**, publication 1, schema `0008_evidence_tiers`. Copy the file privately to the server as `knowledge/imports/production-knowledge.txt` in the project (that folder is ignored by Git). The import checks its SHA-256 and every record's approval.
 
-**4b. Start the database, migrate and import**, as root in `deploy/selfhost`:
+**4b. Start the database, migrate and import**, as root:
 
 ```bash
-F=../../knowledge/imports/production-knowledge.txt
+F=/path/to/project/knowledge/imports/production-knowledge.txt
 docker compose up -d db
 docker compose run --rm migrate
 docker compose run --rm -T migrate python -m app.cli production-import - --dry-run < $F
@@ -124,7 +142,7 @@ curl -s http://127.0.0.1:18740/api/v1/health      # "status":"ok", 183 chunks, 7
 
 ## 5. Publish
 
-Do this only after approval, because Nginx is shared, and only once section 4 ends with a healthy stack. As root, in `deploy/selfhost`:
+Do this only after approval, because Nginx is shared, and only once section 4 ends with a healthy stack. As root:
 
 ```bash
 H=digiyatra.srvNNNNNNN.hstgr.cloud
@@ -156,15 +174,21 @@ Open the address in a **private browser window** the first time: a window that h
 
 ## 6. Acceptance
 
-As root in `deploy/selfhost`. The scripts ask for passwords at hidden prompts and use synthetic data only.
+The acceptance script needs no root: run it on your own computer, which also proves that the address works from outside. It asks for passwords at hidden prompts and uses synthetic data only.
 
 ```bash
+curl -fsSO https://raw.githubusercontent.com/yash-1105/digiyatra-chatbot-poc/<commit>/deploy/selfhost/acceptance.py
 U=https://digiyatra.srvNNNNNNN.hstgr.cloud
 python3 acceptance.py $U --user pilot --admin you@example.in       # free, no AI calls
 python3 acceptance.py $U --user pilot --live --max-inr 100         # exactly 15 billed questions
+```
+
+Then, as root on the server:
+
+```bash
 bin/backup.sh && bin/restore-check.sh
 docker compose restart backend frontend && docker compose ps
-bin/publish-site.sh compare                                        # other applications unchanged, no container restarted
+bin/publish-site.sh compare                                        # other applications unchanged, nothing restarted
 ```
 
 The live test covers nine questions (three providers in English, Hindi and Hinglish), four knowledge answers, one curated video and one feedback vote. Its worst case is INR 7.47 at the application's configured prices; it stops at 15 questions and refuses to start above the budget. Compare the dashboard's cost page with the providers' own usage pages afterwards.

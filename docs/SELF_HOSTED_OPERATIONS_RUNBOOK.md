@@ -1,6 +1,6 @@
 # Self-hosted operations runbook
 
-All commands run as root in `deploy/selfhost`, unless stated otherwise. They touch only the Compose project `digiyatra`. **Never use** `docker system prune`, `docker volume prune` or a Docker restart on a shared server, and never `docker compose down -v`: it deletes the database.
+All commands run as root in `/opt/digiyatra/deploy/selfhost`, unless stated otherwise. They touch only the Compose project `digiyatra`. **Never use** `docker system prune`, `docker volume prune` or a Docker restart on a shared server, and never `docker compose down -v`: it deletes the database.
 
 ## Daily checks
 
@@ -42,7 +42,7 @@ docker compose run --rm knowledge-sync python -m app.cli sync-rollback       # b
 `bin/backup.sh` writes an encrypted database dump and the approved corpus to `backups/`. Schedule it daily as root:
 
 ```bash
-echo '30 2 * * * root /path/to/project/deploy/selfhost/bin/backup.sh >> /var/log/digiyatra-backup.log 2>&1' > /etc/cron.d/digiyatra-backup
+echo '30 2 * * * root /opt/digiyatra/deploy/selfhost/bin/backup.sh >> /var/log/digiyatra-backup.log 2>&1' > /etc/cron.d/digiyatra-backup
 ```
 
 - **Keep a copy of `secrets/backup.pass` somewhere other than this server.** Without it the backups can't be opened. Copy the backups off the server too.
@@ -63,13 +63,18 @@ docker compose up -d          # `migrate` runs again and re-applies the grants
 ```bash
 grep DY_RELEASE .env                                       # note the current release
 bin/backup.sh
-su - PROJECT_USER -c 'cd /path/to/project && scripts/prepare_selfhost_release.sh'
-docker compose build && docker compose up -d
+# As the project user: scripts/prepare_selfhost_release.sh   (prints the package's SHA-256)
+REL=<release>; SHA=<sha256>
+cp /path/to/project/.cache/selfhost/digiyatra-$REL.tar.gz /root/
+echo "$SHA  /root/digiyatra-$REL.tar.gz" | sha256sum -c && tar -xzf /root/digiyatra-$REL.tar.gz --no-same-owner -C /opt/digiyatra
+bin/build.sh && docker compose up -d
 ```
+
+Unpacking keeps `secrets/` and `backups/`, but replaces `.env`: put any setting you changed there back before `up`.
 
 To go back, put the earlier `DY_RELEASE` in `.env` and run `docker compose up -d`: its images are still on the server. If the newer release added a database migration, restore the backup as well.
 
-Updating the pinned base images is part of normal patching: change the digests in `compose.yaml` and `frontend/Dockerfile`, then rebuild with `docker compose build --pull`. The frontend runs on Node.js 24 LTS, which is supported until 30 April 2028.
+Updating the pinned base images is part of normal patching: change the digests in `compose.yaml`, `bin/build.sh` and `frontend/Dockerfile`, then package and build again. The frontend runs on Node.js 24 LTS, which is supported until 30 April 2028.
 
 ## Credentials
 

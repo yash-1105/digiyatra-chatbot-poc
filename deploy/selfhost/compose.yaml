@@ -1,6 +1,6 @@
 # Digi Yatra self-hosted stack. See docs/HOSTINGER_DEPLOYMENT_GUIDE.md.
 #   scripts/prepare_selfhost_release.sh <public-host>   (no privileges; writes .env and the build contexts in .cache/)
-#   docker compose build && docker compose up -d
+#   bin/build.sh && docker compose up -d
 # Only the frontend publishes a port, and only on loopback. Images are built here and never pulled or pushed: the
 # backend image contains the private approved corpus.
 name: digiyatra
@@ -9,6 +9,10 @@ x-defaults: &defaults
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
+  # The server is shared. All services together can use at most 2.5 of its CPUs and 3.5 GB; when the CPUs are busy
+  # the other applications get four times the share, and if memory runs out the kernel ends these containers first.
+  cpu_shares: 256
+  oom_score_adj: 500
   logging:
     driver: json-file
     options: {max-size: "10m", max-file: "5"}
@@ -41,7 +45,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     shm_size: 128m
     mem_limit: 512m
-    cpus: 1.0
+    cpus: 0.5
     pids_limit: 200
     stop_grace_period: 60s
     healthcheck:
@@ -66,8 +70,10 @@ services:
       DB_SYNC_ROLE: dy_sync
     networks: [data]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777,size=128m"]
     mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 100
     healthcheck: {disable: true}
     depends_on:
       db: {condition: service_healthy}
@@ -77,6 +83,7 @@ services:
     build:
       context: ../../.cache/railway-context   # audited allow-list copy made by scripts/make_railway_context.sh
       dockerfile: backend/Dockerfile
+      args: {PYTHON_IMAGE: "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"}
     image: digiyatra-backend:${DY_RELEASE:?}
     pull_policy: never
     env_file: [{path: secrets/backend.env, format: raw}]
@@ -97,9 +104,9 @@ services:
       - index:/data
     networks: [data, app]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777,size=256m"]
     mem_limit: 1536m
-    cpus: 1.5
+    cpus: 1.0
     pids_limit: 200
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
@@ -127,9 +134,10 @@ services:
       - "127.0.0.1:${DY_FRONTEND_PORT:-18740}:3000"
     networks: [app]
     read_only: true
-    tmpfs: [/tmp, /app/.next/cache, /app/.next/server/route-cache]   # the only paths Next.js writes at run time
+    # The only paths Next.js writes at run time. The mode is explicit because the server doesn't run as root.
+    tmpfs: ["/tmp:mode=1777,size=64m", "/app/.next/cache:mode=1777,size=64m", "/app/.next/server/route-cache:mode=1777,size=64m"]
     mem_limit: 512m
-    cpus: 1.0
+    cpus: 0.5
     pids_limit: 200
     depends_on:
       backend: {condition: service_healthy}
@@ -150,9 +158,9 @@ services:
       SYNC_FORTNIGHTLY_DAYS: "14"
     networks: [data, app]
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777,size=256m"]
     mem_limit: 1g
-    cpus: 1.0
+    cpus: 0.5
     pids_limit: 100
     healthcheck: {disable: true}
     depends_on:

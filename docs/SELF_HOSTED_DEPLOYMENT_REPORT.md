@@ -42,6 +42,8 @@ Automated tests: 282 targeted release tests, 32 database privilege tests, 158 ex
 
 **Address check on 2026-12-23.** The recommended address showed another application with an untrusted certificate. Cause: this site had not been installed, so Nginx used its default site. The name isn't assigned to any site, and no site uses a wildcard, a pattern or a catch-all name. No existing site needs to change.
 
+**Review before the first root command (2026-12-23).** Every file that root runs or builds was read again. Changed: root now installs one checksummed package in its own folder instead of running files that another account can change; CPU limits were lowered from 4.5 to 2.5 CPUs in total, with low priority and first place in the kernel's out-of-memory order; images are built in a temporary, limited builder; the Python base image is pinned by digest for this deployment; the modes of the frontend's temporary folders are explicit; the comparison of other applications now includes their listening processes.
+
 ## 3. Not verified yet
 
 - Image builds, container networking, volumes and limits in Docker; PostgreSQL 16.16 (the image) rather than 16.2.

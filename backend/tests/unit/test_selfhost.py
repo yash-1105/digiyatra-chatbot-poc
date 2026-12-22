@@ -240,6 +240,21 @@ def test_nginx_logs_hold_no_full_address_user_name_or_query():
     assert "digiyatra-error.log crit;" in conf
 
 
+def test_the_stack_cannot_exhaust_a_shared_server():
+    text = (SELFHOST / "compose.yaml").read_text()
+    services = dict(re.findall(r"^  ([a-z-]+):\n((?:    .*\n|\n|  #.*\n)+)", text.split("services:")[1].split("\nnetworks:")[0], re.M))
+    assert set(services) == {"db", "migrate", "backend", "frontend", "knowledge-sync"}
+    for name, body in services.items():
+        assert "<<: *defaults" in body and "mem_limit:" in body and "cpus:" in body and "pids_limit:" in body, name
+    running = [body for name, body in services.items() if name != "migrate"]
+    assert sum(float(re.search(r"cpus: ([\d.]+)", b).group(1)) for b in running) <= 2.5
+    assert "cpu_shares: 256" in text and "oom_score_adj: 500" in text
+    build = (SELFHOST / "bin" / "build.sh").read_text()
+    assert "cpu-quota=150000" in build and "memory=3g" in build and "prune" not in build and "--use" not in build
+    images = re.findall(r"(?:image: postgres|PYTHON_IMAGE: .python|IMAGE=moby/buildkit)\S+", text + build)
+    assert len(images) == 3 and all("@sha256:" in i for i in images)
+
+
 def test_publication_script_touches_only_its_own_site():
     script = (SELFHOST / "bin" / "publish-site.sh").read_text()
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))

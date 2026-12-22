@@ -35,10 +35,18 @@ snapshot() {
   if [ -n "$ids" ]; then
     # shellcheck disable=SC2086
     docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} container {{.Name}} {{.Id}} {{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}' $ids |
-      grep -v '^digiyatra ' | sort || true
+      grep -vE '^digiyatra |container /buildx_buildkit_digiyatra-build' | sort || true
   fi
-  # Private keys are left out: they are not read, not even for a checksum.
-  find "$NGINX" \( -type f -o -type l \) ! -name 'digiyatra*' ! -iname '*key*' -print0 | sort -z | xargs -0 sha256sum | sed 's/^/nginx-file /'
+  # Private keys and password files are left out: they are not read, not even for a checksum.
+  find "$NGINX" \( -type f -o -type l \) ! -name 'digiyatra*' ! -iname '*key*' ! -iname '*passw*' -print0 | sort -z | xargs -0 sha256sum | sed 's/^/nginx-file /'
+  # Public listeners, and the loopback ports in the list above. The same process ID means: not restarted.
+  # Nginx replaces its workers on every reload, so only its master process is compared.
+  ss -ltnpH | awk -v ours="$PORT" -v list="$(grep -oE ':[0-9]+/' "$NEIGHBOURS" | tr -d ':/' | tr '\n' ' ')" '
+    BEGIN {n=split(list, l, " "); for (i=1; i<=n; i++) want[l[i]]=1}
+    {port=$4; sub(/.*:/, "", port); loop=($4 ~ /^(127\.|\[::1\])/)
+     if (port==ours || (loop && !want[port])) next
+     who=$0; if (who ~ /"nginx"/) who="nginx"; else if (match(who, /\("[^"]*",pid=[0-9]+/)) who=substr(who, RSTART+1, RLENGTH-1); else who="-"
+     print "listener", $4, who}' | sort
   echo "nginx-master $(cat /run/nginx.pid)"
 }
 
@@ -88,7 +96,7 @@ baseline)
   grep -E '^url' "$RECORD" | sed 's/ cert=.*//'
   echo "Recorded $(grep -c ' container ' "$RECORD" || true) containers and $(grep -c '^nginx-file' "$RECORD") Nginx files in $RECORD"
   ;;
-compare) compare && echo "Unchanged: every other address, certificate, container and Nginx file." ;;
+compare) compare && echo "Unchanged: every other address, certificate, container, listening process and Nginx file." ;;
 http | https)
   mode=$1 host=${2:-}
   [[ $host =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "usage: $0 http|https HOST"

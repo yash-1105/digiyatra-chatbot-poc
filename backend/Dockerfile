@@ -1,7 +1,9 @@
 # Backend image for Railway. BUILD CONTEXT = repository root (see /railway.toml and /.dockerignore):
 #   docker build -f backend/Dockerfile -t digiyatra-backend .
 # Ships only backend code + the approved deployment corpus (knowledge/deploy). Never knowledge/raw or curated.
-FROM python:3.12-slim AS runtime
+# The self-hosted build passes an exact digest (deploy/selfhost/compose.yaml); the default is unchanged for Railway.
+ARG PYTHON_IMAGE=python:3.12-slim
+FROM ${PYTHON_IMAGE} AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

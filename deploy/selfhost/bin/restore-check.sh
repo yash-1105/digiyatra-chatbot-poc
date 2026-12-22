@@ -11,7 +11,7 @@ SQL="SELECT (SELECT version_num FROM alembic_version), (SELECT count(*) FROM off
  (SELECT count(*) FROM admin_users), (SELECT digest FROM knowledge_publication WHERE status = 'active')"
 (cd "$(dirname "$file")" && sha256sum --quiet -c "$(basename "$file" .dump.gpg).sha256")
 trap 'docker stop digiyatra-restore-check >/dev/null 2>&1 || true' EXIT   # started with --rm, data on tmpfs only
-docker run -d --rm --name digiyatra-restore-check --network none --memory 512m -e POSTGRES_HOST_AUTH_METHOD=trust \
+docker run -d --rm --name digiyatra-restore-check --network none --memory 512m --cpus 0.5 -e POSTGRES_HOST_AUTH_METHOD=trust \
   --tmpfs /var/lib/postgresql/data "$image" >/dev/null
 tmp() { docker exec -i digiyatra-restore-check "$@"; }
 for _ in $(seq 60); do tmp pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
