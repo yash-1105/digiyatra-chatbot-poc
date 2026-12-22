@@ -109,11 +109,14 @@ The published official documents and the aviation statistics exist **only in the
 curl -fsSO https://raw.githubusercontent.com/yash-1105/digiyatra-chatbot-poc/<commit>/deploy/selfhost/export_production_knowledge.py
 shasum -a 256 export_production_knowledge.py      # compare with the same file in the reviewed release
 railway login && railway link                     # choose the existing project, production and the backend service
-railway ssh -- python - < export_production_knowledge.py > production-knowledge.txt
-head -1 production-knowledge.txt; tail -1 production-knowledge.txt     # BEGIN and END markers
+railway ssh config --alias dy-export
+scp export_production_knowledge.py dy-export:/tmp/
+railway ssh -- python /tmp/export_production_knowledge.py </dev/null > production-knowledge.txt
+grep -c "DY KNOWLEDGE" production-knowledge.txt    # must print 2
+railway ssh -- rm /tmp/export_production_knowledge.py
 ```
 
-The first `railway ssh` may ask to register an SSH key. This command hasn't been run against production yet, and Railway's documentation doesn't say that a piped file reaches the remote command. If the result is empty, nothing has changed: use `railway ssh config --alias dy-export`, then `scp export_production_knowledge.py dy-export:/tmp/` and `railway ssh -- python /tmp/export_production_knowledge.py > production-knowledge.txt`.
+The first `railway ssh` may ask to register an SSH key. Don't pipe the script into `railway ssh -- python -`: on 2026-12-23 the first export, made that way, came out empty without an error. Before uploading, `grep -c "DY KNOWLEDGE"` must print 2; afterwards compare the size and SHA-256 on both sides.
 
 It prints a one-line summary. Expected when this guide was written: **141 published records (7 documents and 134 statistics)**, publication 1, schema `0008_evidence_tiers`. Copy the file privately to the server as `knowledge/imports/production-knowledge.txt` in the project (that folder is ignored by Git). The import checks its SHA-256 and every record's approval.
 
@@ -129,7 +132,7 @@ docker compose run --rm knowledge-sync python -m app.cli sync-publish
 docker compose run --rm -T migrate python -m app.cli production-verify - < $F     # must print "ok": true
 ```
 
-Compare `production_settings_changed_from_default` in the import output with `.env` and `compose.yaml`, and copy any difference in answer settings to `.env`. The import keeps each named reviewer and expiry date, refuses anything not approved in production, never publishes, works only on a new database, and switches YouTube collection off.
+Compare `production_settings_changed_from_default` in the import output with `.env` and `compose.yaml`, and copy any difference in answer settings to `.env`. `trusted_proxy_hops` stays 0 here: Nginx and the signed client address replace it. The import keeps each named reviewer and expiry date, refuses anything not approved in production, never publishes, works only on a new database, and switches YouTube collection off.
 
 **4c. Administrator and start:**
 

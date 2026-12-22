@@ -95,6 +95,7 @@ services:
       # Compare these with "production_settings_changed_from_default" in the production export before go-live.
       KNOWLEDGE_ENRICHMENT_ENABLED: ${KNOWLEDGE_ENRICHMENT_ENABLED:-true}
       CONVERSATIONAL_ANSWERS_ENABLED: ${CONVERSATIONAL_ANSWERS_ENABLED:-true}
+      ANTHROPIC_PROMPT_CACHE: ${ANTHROPIC_PROMPT_CACHE:-true}   # as in production; found by the export on 2026-12-23
       SARVAM_MAX_TOKENS: ${SARVAM_MAX_TOKENS:-900}
       AI_CALLS_PER_HOUR: ${AI_CALLS_PER_HOUR:-200}
       # The owner approved deleting analytics older than 13 months for this deployment on 2026-12-22.
