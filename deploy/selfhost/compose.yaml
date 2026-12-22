@@ -155,6 +155,7 @@ services:
       <<: *app-env
       OFFICIAL_SOURCE_LOOKUP_ENABLED: "true"
       YOUTUBE_COLLECTION_ENABLED: "false"
+      INDEX_DIR: /tmp/lancedb   # a publication is test-built next to this folder, and /data is read-only here
       SYNC_WEEKLY_DAYS: "7"
       SYNC_FORTNIGHTLY_DAYS: "14"
     networks: [data, app]

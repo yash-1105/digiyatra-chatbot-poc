@@ -255,6 +255,34 @@ def test_the_stack_cannot_exhaust_a_shared_server():
     assert len(images) == 3 and all("@sha256:" in i for i in images)
 
 
+def test_every_service_that_builds_an_index_can_write_next_to_it():
+    """The file systems are read-only: publishing failed in the first real deployment because /data wasn't writable."""
+    text = (SELFHOST / "compose.yaml").read_text()
+    sync = text.split("  knowledge-sync:")[1].split("\nnetworks:")[0]
+    assert "read_only: true" in sync and "INDEX_DIR: /tmp/lancedb" in sync and '"/tmp:mode=1777' in sync
+    backend = text.split("\n  backend:")[1].split("\n  frontend:")[0]
+    assert "- index:/data" in backend and "INDEX_DIR" not in backend
+
+
+def test_publication_with_a_read_only_data_folder(tmp_path, production):
+    from tests.conftest import make_settings
+
+    target = Database(f"sqlite:///{tmp_path / 'new.db'}")
+    upgrade(str(target.engine.url))
+    try:
+        import_production(target, write_block(tmp_path / "export.txt", export(production)))
+        data = tmp_path / "data"
+        data.mkdir(mode=0o555)
+        settings = make_settings(tmp_path, database_url=str(target.engine.url))
+        assert job.SyncJob(settings.model_copy(update={"index_dir": data / "lancedb"}), target).run(publish_only=True) == 1
+        writable = tmp_path / "tmp"
+        writable.mkdir()
+        assert job.SyncJob(settings.model_copy(update={"index_dir": writable / "lancedb"}), target).run(publish_only=True) == 0
+        assert not list(writable.iterdir())
+    finally:
+        target.engine.dispose()
+
+
 def test_publication_script_touches_only_its_own_site():
     script = (SELFHOST / "bin" / "publish-site.sh").read_text()
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
