@@ -28,6 +28,8 @@ services:
   db:
     <<: *defaults
     image: postgres:16-bookworm@sha256:13549a9e842d6c688c77087e518976f54fa998fb961eeb642e9f86ff0af27caa
+    # Errors are logged without the SQL statement or row values, which could hold an administrator's email.
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
     env_file: [{path: secrets/db.env, format: raw}]
     environment:
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --data-checksums
@@ -88,8 +90,8 @@ services:
       CONVERSATIONAL_ANSWERS_ENABLED: ${CONVERSATIONAL_ANSWERS_ENABLED:-true}
       SARVAM_MAX_TOKENS: ${SARVAM_MAX_TOKENS:-900}
       AI_CALLS_PER_HOUR: ${AI_CALLS_PER_HOUR:-200}
-      # Deletion of old analytics. Set to true in .env only after the owner has approved the 13-month period.
-      ANALYTICS_RETENTION_ENABLED: ${ANALYTICS_RETENTION_ENABLED:-false}
+      # The owner approved deleting analytics older than 13 months for this deployment on 2026-12-22.
+      ANALYTICS_RETENTION_ENABLED: ${ANALYTICS_RETENTION_ENABLED:-true}
       ANALYTICS_RETENTION_MONTHS: "13"
     volumes:
       - index:/data
@@ -143,6 +145,7 @@ services:
     environment:
       <<: *app-env
       OFFICIAL_SOURCE_LOOKUP_ENABLED: "true"
+      YOUTUBE_COLLECTION_ENABLED: "false"
       SYNC_WEEKLY_DAYS: "7"
       SYNC_FORTNIGHTLY_DAYS: "14"
     networks: [data, app]

@@ -1,6 +1,6 @@
 # Self-hosted frontend image (deploy/selfhost/compose.yaml). Vercel does not use this file.
 # BACKEND_URL is compiled into the /api/v1/* rewrite at build time, so it is a build argument, not a secret.
-ARG NODE_IMAGE=node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1

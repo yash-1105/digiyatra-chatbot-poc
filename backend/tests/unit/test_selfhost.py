@@ -216,6 +216,7 @@ def test_compose_exposes_only_the_frontend_on_loopback():
     assert compose.count("ports:") == 1 and '- "127.0.0.1:${DY_FRONTEND_PORT:-18740}:3000"' in compose
     assert "0.0.0.0" not in compose and "docker.sock" not in compose and "privileged" not in compose
     assert "data: {internal: true}" in compose and 'KNOWLEDGE_AUTO_PUBLISH_ENABLED: "false"' in compose
+    assert 'YOUTUBE_COLLECTION_ENABLED: "false"' in compose and "log_min_error_statement=panic" in compose
     assert "YOUTUBE_API_KEY" not in compose and not re.search(r"(API_KEY|PASSWORD|SECRET)\s*[:=]\s*\S", compose)
     # Migration credentials reach the one-shot service only; the sync service gets no provider keys.
     assert compose.count("secrets/migrate.env") == compose.count("secrets/sync.env") == compose.count("secrets/backend.env") == 1
@@ -228,6 +229,37 @@ def test_nginx_overwrites_every_client_identity_header():
         assert f"proxy_set_header {line};" in conf
     directives = re.sub(r"#.*", "", conf)
     assert "proxy_add_x_forwarded_for" not in directives and "default_server" not in directives and "auth_basic_user_file" in directives
+    # One IPv4 HTTPS listener: an IPv6 one would capture the other sites' IPv6 visitors on a shared server.
+    assert re.findall(r"listen ([^;]+);", directives) == ["80", "443 ssl"]
+
+
+def test_nginx_logs_hold_no_full_address_user_name_or_query():
+    conf = (SELFHOST / "nginx" / "digiyatra.conf").read_text()
+    log_format = re.search(r"log_format digiyatra '([^']+)'", conf).group(1)
+    assert not re.search(r"\$(remote_addr|remote_user|request|request_uri|args|http_\w+|request_body)\b", log_format)
+    assert "digiyatra-error.log crit;" in conf
+
+
+def test_youtube_is_never_contacted_when_collection_is_switched_off(tmp_path):
+    from app.sync import job
+    from tests.conftest import make_settings
+
+    class NoNetwork:
+        stats = type("Stats", (), {"requests": 0, "bytes": 0, "not_modified": 0})()
+
+        def __getattr__(self, name):
+            raise AssertionError(f"network used: {name}")
+
+    settings = make_settings(tmp_path, youtube_collection_enabled=False)
+    upgrade(settings.database_url)
+    db = Database(settings.database_url)
+    try:   # the source itself is enabled: the deployment switch alone must be enough
+        run = job.SyncJob(settings, db, fetcher=NoNetwork())
+        assert run.run(force=["yt-channel-digiyatrafoundation"]) == 0 and run.stats.failures == {}
+        with db.session() as s:
+            assert s.get(OfficialSource, "yt-channel-digiyatrafoundation").enabled
+    finally:
+        db.engine.dispose()
 
 
 def test_running_api_can_start_without_migration_rights():

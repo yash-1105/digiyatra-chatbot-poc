@@ -72,6 +72,8 @@ def persist_embedded_posts(job, row: OfficialSource, spec, html: str) -> int:
 def process(job, fetcher, row: OfficialSource, spec) -> None:
     if spec.source_type == "account_registry":
         _accounts(job, row, spec)
+    elif spec.source_type == "youtube_channel" and not job.s.youtube_collection_enabled:
+        job._unchanged(row, row.http_status, row.etag, row.last_modified)  # switched off for this deployment
     elif spec.source_type == "youtube_channel":
         _youtube(job, fetcher, row, spec)
     else:  # transcripts / social imports change only through authorised operator imports

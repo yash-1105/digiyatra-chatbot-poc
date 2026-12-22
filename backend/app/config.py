@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     sync_max_fetches_per_run: int = Field(default=80, ge=1, le=500)
     sync_max_retries: int = Field(default=2, ge=0, le=5)
     # Task 2 — social / YouTube / transcripts (all collected by the same scheduled job).
+    # false = never contact YouTube (Data API or oEmbed), even if the source is enabled in the database.
+    youtube_collection_enabled: bool = True
     youtube_api_key: SecretStr | None = None   # YouTube Data API v3 key (free quota); never logged or stored
     sync_social_since: str = Field(default="2023-01-01", pattern=r"^\d{4}-\d{2}-\d{2}$")
     sync_max_social_posts: int = Field(default=60, ge=1, le=1000)
