@@ -240,6 +240,17 @@ def test_nginx_logs_hold_no_full_address_user_name_or_query():
     assert "digiyatra-error.log crit;" in conf
 
 
+def test_publication_script_touches_only_its_own_site():
+    script = (SELFHOST / "bin" / "publish-site.sh").read_text()
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert not re.search(r"restart nginx|systemctl (restart|stop)|docker (restart|stop|rm|system|volume|network)|prune|certbot", code)
+    assert re.findall(r"^(?:AVAILABLE|ENABLED)=(.+)$", code, re.M) == [
+        "$NGINX/sites-available/digiyatra", "$NGINX/sites-enabled/digiyatra"]
+    writes = re.findall(r"(?:install -m \d+|rm -f|ln -s|cp) (.+?)(?:;|$)", code, re.M)
+    assert writes and all(re.search(r'"\$(AVAILABLE|ENABLED|RECORD|WORK/before)"$', w.strip()) for w in writes)
+    assert "nginx -t && systemctl reload nginx" in code
+
+
 def test_youtube_is_never_contacted_when_collection_is_switched_off(tmp_path):
     from app.sync import job
     from tests.conftest import make_settings

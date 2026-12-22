@@ -95,7 +95,9 @@ To stop it, put `ANALYTICS_RETENTION_ENABLED=false` in `.env` and run `docker co
 
 | Symptom | First step |
 |---|---|
-| Site must go offline now | `rm /etc/nginx/sites-enabled/digiyatra && nginx -t && systemctl reload nginx` |
+| Site must go offline now | `bin/publish-site.sh remove` |
+| The address shows another application and a certificate warning | The Digi Yatra site isn't enabled, so Nginx uses the server's default site. Don't change that site: run `bin/publish-site.sh https HOST` |
+| Another application seems affected | `bin/publish-site.sh compare` shows what differs from the record; `bin/publish-site.sh remove` takes only this site out |
 | Unexpected AI cost | Lower `AI_CALLS_PER_HOUR` in `.env`, `docker compose up -d backend`; revoke the key at the provider if needed |
 | Wrong published answer | `sync-rollback`, or `sync-review RECORD revoked`, then `sync-publish` |
 | `backend` unhealthy | `docker compose logs --tail 50 backend`; it refuses to start with an unsafe configuration and says why |

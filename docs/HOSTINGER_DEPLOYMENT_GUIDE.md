@@ -42,16 +42,20 @@ Check it: `getent ahostsv4 digiyatra.srvNNNNNNN.hstgr.cloud` must show the serve
 
 A site on the parent host name counts as "same site" in browsers. The application therefore checks the exact `Origin` for administrator sign-in and a CSRF token for changes; both are tested.
 
+**Until section 5 is done, this address shows another application with a certificate warning.** Hostinger's DNS already sends the name to the server, and Nginx gives every name it doesn't know to its default site. That is expected, and it isn't a conflict: don't sign in there, don't accept the warning, and don't change the default site. A name of its own, matched exactly, takes precedence as soon as section 5 adds it.
+
 ## 2. Before you start
 
-You need a root shell, Docker with Compose 2.30 or later, and the host name from §1a. Record the state of the other applications, so you can prove later that they weren't affected:
+You need a root shell, Docker with Compose 2.30 or later, and the host name from §1a. List the other applications' addresses, one per line, in the git-ignored file `.cache/selfhost/neighbours.txt`. Then record their state **before building anything**:
 
 ```bash
 cd /path/to/project/deploy/selfhost
-docker ps --format '{{.Names}}\t{{.Status}}' | sort > /root/digiyatra-before.txt
+bin/publish-site.sh baseline        # read-only: answers, certificates, containers with start times, Nginx file checksums
 docker network ls -q | wc -l        # Docker's default address pools allow about 30 networks; this adds 2
 ss -ltn | grep ':18740 ' || echo "port 18740 is free"
 ```
+
+`bin/publish-site.sh compare` repeats the comparison at any time. If somebody changes another application on purpose in the meantime, move `/root/digiyatra-baseline.txt` away and record again.
 
 ## 3. Prepare and build (no public exposure)
 
@@ -120,34 +124,35 @@ curl -s http://127.0.0.1:18740/api/v1/health      # "status":"ok", 183 chunks, 7
 
 ## 5. Publish
 
-Do this only after approval, because Nginx is shared. The site is a separate named site and never the default server. As root, in `deploy/selfhost`:
+Do this only after approval, because Nginx is shared, and only once section 4 ends with a healthy stack. As root, in `deploy/selfhost`:
 
 ```bash
 H=digiyatra.srvNNNNNNN.hstgr.cloud
-apply() { nginx -t && systemctl reload nginx || { rm /etc/nginx/sites-enabled/digiyatra; echo "FAILED: site removed again"; }; }
+bin/publish-site.sh compare         # must say "Unchanged"
 
-# 5a. Pilot password (hidden prompt) and private log files
+# 5a. Pilot password (hidden prompt), private log files, folder for the certificate check
 printf 'pilot:%s\n' "$(openssl passwd -6)" > /etc/nginx/digiyatra-pilot.htpasswd
 chown root:www-data /etc/nginx/digiyatra-pilot.htpasswd && chmod 640 /etc/nginx/digiyatra-pilot.htpasswd
 install -o www-data -g adm -m 640 /dev/null /var/log/nginx/digiyatra-access.log
 install -o www-data -g adm -m 640 /dev/null /var/log/nginx/digiyatra-error.log
-
-# 5b. Port 80, for the certificate request only (everything else answers 404)
 mkdir -p -m 755 /var/www/digiyatra-acme
-sed "s/__HOST__/$H/g" nginx/digiyatra-http.conf > /etc/nginx/sites-available/digiyatra
-ln -s /etc/nginx/sites-available/digiyatra /etc/nginx/sites-enabled/digiyatra
-apply
 
-# 5c. Certificate: a test run first, then the real one
-certbot certonly --webroot -w /var/www/digiyatra-acme -d $H --dry-run
-certbot certonly --webroot -w /var/www/digiyatra-acme -d $H --deploy-hook 'systemctl reload nginx'
+# 5b. Port 80 for this name only: answers the certificate check, everything else is 404
+bin/publish-site.sh http $H
 
-# 5d. The HTTPS site
-sed "s/__HOST__/$H/g" nginx/digiyatra.conf > /etc/nginx/sites-available/digiyatra
-apply
+# 5c. Certificate for this name only: a test run first, then the real one
+certbot certonly --webroot -w /var/www/digiyatra-acme --cert-name $H -d $H --dry-run
+certbot certonly --webroot -w /var/www/digiyatra-acme --cert-name $H -d $H --deploy-hook 'nginx -t && systemctl reload nginx'
+
+# 5d. The HTTPS site, with a redirect from HTTP for this name only
+bin/publish-site.sh https $H
 ```
 
-`apply` never reloads an invalid configuration and removes this site if the check fails. Don't leave a broken file in place: the next reload or reboot would affect every site. The certificate renews through the server's existing certbot timer. Add one line per client to the password file, so that access can be withdrawn individually.
+**What `publish-site.sh` does.** It writes one file, `/etc/nginx/sites-available/digiyatra`, and its link in `sites-enabled`. Before writing, it stops if another site already has this name, if another application differs from the record, or if the stack, certificate or pilot password is missing. It shows the exact difference and asks for `yes`. Then it runs `nginx -t`, reloads without a restart, and compares every other application again. If anything differs, or this site doesn't answer with a trusted certificate and the password prompt, it puts its own file back as it was and reloads.
+
+**Certbot:** always use `certonly --webroot`. Never use `certbot --nginx` or `certbot install` here: they rewrite Nginx sites. The certificate renews through the server's existing certbot timer.
+
+Open the address in a **private browser window** the first time: a window that has shown the other application at this name may still hold its cached pages. Add one line per client to the password file, so that access can be withdrawn individually.
 
 ## 6. Acceptance
 
@@ -159,16 +164,14 @@ python3 acceptance.py $U --user pilot --admin you@example.in       # free, no AI
 python3 acceptance.py $U --user pilot --live --max-inr 100         # exactly 15 billed questions
 bin/backup.sh && bin/restore-check.sh
 docker compose restart backend frontend && docker compose ps
-docker ps --format '{{.Names}}\t{{.Status}}' | sort | diff /root/digiyatra-before.txt -    # only digiyatra-* lines are new
+bin/publish-site.sh compare                                        # other applications unchanged, no container restarted
 ```
 
 The live test covers nine questions (three providers in English, Hindi and Hinglish), four knowledge answers, one curated video and one feedback vote. Its worst case is INR 7.47 at the application's configured prices; it stops at 15 questions and refuses to start above the budget. Compare the dashboard's cost page with the providers' own usage pages afterwards.
 
-Status texts such as "Up 3 days" change on their own; look for other containers that are missing or recently restarted.
-
 ## 7. Rollback and cutover
 
 - **Before cutover:** the hosted site keeps running at its own address, so rolling back means telling pilot users the old address.
-- **Take the pilot offline:** `rm /etc/nginx/sites-enabled/digiyatra && nginx -t && systemctl reload nginx`, then `docker compose stop`. Data stays in the volumes.
+- **Take the pilot offline:** `bin/publish-site.sh remove`, then `docker compose stop`. Data stays in the volumes, and the name shows the server's default site again.
 - **Previous release:** see the runbook.
 - Railway and Vercel stay as they are until the owner separately approves retiring them.

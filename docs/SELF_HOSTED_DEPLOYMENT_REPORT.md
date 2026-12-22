@@ -18,6 +18,7 @@ The project account has no access to the Docker daemon. The stack was therefore 
 | Area | Result in rehearsal |
 |---|---|
 | Public address | `digiyatra.<server host name>` resolves to the server through Hostinger's wildcard DNS. In a private Nginx with stand-ins for the existing sites (same listener layout, site names and shared-zone names, on private ports), every other name kept its own route |
+| Publication script | In a private Nginx: installs, repeats and removes only its own file. It undid its change after an invalid configuration, an untrusted certificate and a simulated restart of another container, and refused a name used by another site, a file it didn't write and a changed baseline |
 | Compose file | Valid. Only the frontend publishes a port, on loopback |
 | Database set-up | Roles and grants created; superuser refused over the network; wrong password refused; runtime role can't open other databases; no password in the server log |
 | Migrations | Up to `0008_evidence_tiers` as the owner role, 42 grant statements |
@@ -38,6 +39,8 @@ Automated tests: 282 targeted release tests, 32 database privilege tests, 158 ex
 - Importing knowledge into a new database would have switched YouTube collection on. The import now forces it off.
 - The published statistics and reviewed supplements weren't in any file on the server, and the existing bundle doesn't carry the supplements. The new export covers both.
 - Next.js writes a small cache at run time and the frontend's user couldn't have read owner-only assets. Both are handled in the image and Compose file.
+
+**Address check on 2026-12-23.** The recommended address showed another application with an untrusted certificate. Cause: this site had not been installed, so Nginx used its default site. The name isn't assigned to any site, and no site uses a wildcard, a pattern or a catch-all name. No existing site needs to change.
 
 ## 3. Not verified yet
 
