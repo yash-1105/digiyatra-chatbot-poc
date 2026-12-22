@@ -94,7 +94,7 @@ Backend (inside `backend/`; venv is `backend/.venv`, pip cache `.cache/pip`):
 - `.venv/bin/uvicorn app.asgi:app --host 127.0.0.1 --port 8000`
 - `.venv/bin/python -m pytest` (offline) · `.venv/bin/python -m pytest -m live tests/live` · `.venv/bin/python scripts/live_eval.py` · `.venv/bin/ruff check .`
 
-- Self-hosting (`docs/HOSTINGER_DEPLOYMENT_GUIDE.md`, `docs/SELF_HOSTED_OPERATIONS_RUNBOOK.md`): `scripts/prepare_selfhost_release.sh HOST` (clean commit, no privileges) · `deploy/selfhost/compose.yaml` (project `digiyatra`; **the owner runs every Docker, Nginx and certificate command**) · `production-import`/`production-verify` (approved production knowledge, new database only) · `deploy/selfhost/acceptance.py` (`--live` is billed: ask first). Never read `deploy/selfhost/secrets/`, never run `docker compose config` there without `-q`, and keep host details out of tracked files.
+- Self-hosting (`docs/HOSTINGER_DEPLOYMENT_GUIDE.md`, `docs/SELF_HOSTED_OPERATIONS_RUNBOOK.md`): `scripts/prepare_selfhost_release.sh HOST` (clean commit, no privileges) · `deploy/selfhost/compose.yaml` (project `digiyatra`; **the owner runs every Docker, Nginx and certificate command**) · `production-import`/`production-verify` (approved production knowledge, new database only) · `deploy/selfhost/acceptance.py` (`--live` is billed: ask first). Never read `deploy/selfhost/secrets/`, never run `docker compose config` there without `-q`, and keep host details out of tracked files (they are in the git-ignored `.cache/selfhost/SERVER_COMMANDS.md`). The image uses Node.js 24; test it with `.tools/node24/`.
 
 Frontend (inside `frontend/`):
 - `npm install` · `npm run dev` · `npm run typecheck` · `npm run lint` · `npm run build` · `npm start`

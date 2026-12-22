@@ -15,18 +15,24 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from pydantic import SecretStr
-from sqlalchemy import func, select, text
+APP_DIR = "/app/backend"  # the image's folder: a remote shell may start somewhere else
+if os.path.isdir(APP_DIR):
+    os.chdir(APP_DIR)
+    sys.path.insert(0, APP_DIR)
 
-from app.config import get_settings
-from app.db.models import KnowledgePublication, KnowledgeRevision, OfficialRecord, OfficialSource
-from app.db.session import Database
-from app.sync import transfer as T
-from app.sync.publish import digest_of
+from pydantic import SecretStr  # noqa: E402
+from sqlalchemy import func, select, text  # noqa: E402
+
+from app.config import get_settings  # noqa: E402
+from app.db.models import KnowledgePublication, KnowledgeRevision, OfficialRecord, OfficialSource  # noqa: E402
+from app.db.session import Database  # noqa: E402
+from app.sync import transfer as T  # noqa: E402
+from app.sync.publish import digest_of  # noqa: E402
 
 FORMAT = "dy-production-knowledge/1"
 SAFE_TYPES = (bool, int, float, str)

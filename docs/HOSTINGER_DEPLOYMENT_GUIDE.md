@@ -2,7 +2,7 @@
 
 Installs the Digi Yatra chatbot on one shared Linux server with Docker Compose behind the server's existing Nginx. It is meant for a **limited, supervised client pilot**, not an open passenger launch. Day-to-day tasks are in [`SELF_HOSTED_OPERATIONS_RUNBOOK.md`](SELF_HOSTED_OPERATIONS_RUNBOOK.md); what was tested is in [`SELF_HOSTED_DEPLOYMENT_REPORT.md`](SELF_HOSTED_DEPLOYMENT_REPORT.md).
 
-This repository is public: never add the server's address, credentials or details of its other applications here. `chat.example.in` stands for the real host name.
+This repository is public: never add the server's address, credentials or details of its other applications here. `digiyatra.srvNNNNNNN.hstgr.cloud` stands for the real host name (§1a).
 
 ## 1. Architecture
 
@@ -26,9 +26,25 @@ Browser ─HTTPS─► Nginx (shared, own site file: TLS, pilot password, rate l
 - Containers drop all capabilities (PostgreSQL gets back the five it needs to start), cannot gain privileges, run the application from a read-only file system and rotate their logs (5 × 10 MB each).
 - Images are built on the server and never pulled or pushed: the backend image contains the private approved corpus.
 
+## 1a. Public address
+
+**Use `digiyatra.<server host name>`**, for example `digiyatra.srvNNNNNNN.hstgr.cloud`. Hostinger resolves every name below a VPS host name to that VPS, so:
+- no domain, purchase, DNS record or DNS access is needed;
+- Let's Encrypt can issue a normal, publicly trusted certificate for exactly this name. Hostinger's CAA record allows it, and `hstgr.cloud` is on the Public Suffix List, so certificate limits aren't shared with other customers;
+- it uses the open ports 80 and 443, so no firewall change is needed;
+- cookies, HSTS and the certificate belong to this name alone.
+
+Check it: `getent ahostsv4 digiyatra.srvNNNNNNN.hstgr.cloud` must show the server's address.
+
+**Rejected: a separate port on the server's own host name.** Browsers share cookies and HSTS between all ports of one host name, so this site and the application already living there could affect each other. It would also need that application's certificate key and a new open port.
+
+**IPv4 only.** If the name also has an IPv6 address but Nginx has no IPv6 listener, browsers fall back to IPv4. Don't add an IPv6 listener to this site alone: it would answer IPv6 visitors of every other site on the server.
+
+A site on the parent host name counts as "same site" in browsers. The application therefore checks the exact `Origin` for administrator sign-in and a CSRF token for changes; both are tested.
+
 ## 2. Before you start
 
-You need a root shell, Docker with Compose 2.30 or later, and a host name. Record the state of the other applications, so you can prove later that they weren't affected:
+You need a root shell, Docker with Compose 2.30 or later, and the host name from §1a. Record the state of the other applications, so you can prove later that they weren't affected:
 
 ```bash
 cd /path/to/project/deploy/selfhost
@@ -42,7 +58,7 @@ ss -ltn | grep ':18740 ' || echo "port 18740 is free"
 As the project user, from a clean commit:
 
 ```bash
-scripts/prepare_selfhost_release.sh chat.example.in
+scripts/prepare_selfhost_release.sh digiyatra.srvNNNNNNN.hstgr.cloud
 ```
 
 As root, in `deploy/selfhost`:
@@ -56,13 +72,13 @@ bin/set-provider-key.sh NOVITA_API_KEY
 docker compose config -q && docker compose build
 ```
 
-`secrets/` belongs to root (mode 700, files 600). Use keys issued for this deployment only, so they can be revoked separately. Never run `docker compose config` without `-q`: it prints the secrets.
+`secrets/` belongs to root (mode 700, files 600). Use keys issued for this deployment only, so they can be revoked separately. Never run `docker compose config` without `-q`: it prints the secrets. To check that a key is stored without showing it: `cut -d= -f1 secrets/backend.env`.
 
 | Where | Names |
 |---|---|
 | Secret, entered by you | `SARVAM_API_KEY`, `ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID`, `NOVITA_API_KEY` |
 | Secret, generated | `DATABASE_URL` (one per role), `MIGRATION_DATABASE_URL`, `PROXY_SHARED_SECRET`, database passwords, backup passphrase |
-| `.env`, not secret | `DY_PUBLIC_HOST`, `DY_RELEASE`, `DY_FRONTEND_PORT`, `KNOWLEDGE_ENRICHMENT_ENABLED`, `CONVERSATIONAL_ANSWERS_ENABLED`, `SARVAM_MAX_TOKENS`, `AI_CALLS_PER_HOUR` (200), `ANALYTICS_RETENTION_ENABLED` (false) |
+| `.env`, not secret | `DY_PUBLIC_HOST`, `DY_RELEASE`, `DY_FRONTEND_PORT`, `KNOWLEDGE_ENRICHMENT_ENABLED`, `CONVERSATIONAL_ANSWERS_ENABLED`, `SARVAM_MAX_TOKENS`, `AI_CALLS_PER_HOUR` (200), `ANALYTICS_RETENTION_ENABLED` (true: 13 months, approved for this deployment on 2026-12-22) |
 
 ## 4. Database and knowledge
 
@@ -72,9 +88,10 @@ The published official documents and the aviation statistics exist **only in the
 
 ```bash
 curl -fsSO https://raw.githubusercontent.com/yash-1105/digiyatra-chatbot-poc/<branch-or-main>/deploy/selfhost/export_production_knowledge.py
-railway ssh --service <backend-service> -- sh -c 'cd /app/backend && python -' \
-  < export_production_knowledge.py > production-knowledge.txt
+railway ssh --service <backend-service> -- python - < export_production_knowledge.py > production-knowledge.txt
 ```
+
+This command hasn't been run against production yet. If your CLI version doesn't pass standard input on, the file stays empty and nothing has changed: use `railway ssh config` and copy the script with `scp` instead.
 
 It prints a one-line summary. Expected when this guide was written: **141 published records (7 documents and 134 statistics)**, publication 1, schema `0008_evidence_tiers`. Copy the file privately to the server as `knowledge/imports/production-knowledge.txt` (that folder is ignored by Git).
 
@@ -101,41 +118,51 @@ docker compose ps
 curl -s http://127.0.0.1:18740/api/v1/health      # "status":"ok", 183 chunks, 7 official records
 ```
 
-## 5. Public address
+## 5. Publish
 
-Do this only after approval, because Nginx is shared. Both site files are named sites: they are never the default server.
-
-1. Create a DNS **A record** for the host name, pointing to the server. Wait until `getent hosts chat.example.in` shows it.
-2. As root, in `deploy/selfhost`:
+Do this only after approval, because Nginx is shared. The site is a separate named site and never the default server. As root, in `deploy/selfhost`:
 
 ```bash
-H=chat.example.in
-mkdir -p /var/www/digiyatra-acme
-printf 'pilot:%s\n' "$(openssl passwd -6)" > /etc/nginx/digiyatra-pilot.htpasswd   # hidden prompt
-chown root:www-data /etc/nginx/digiyatra-pilot.htpasswd && chmod 640 /etc/nginx/digiyatra-pilot.htpasswd
+H=digiyatra.srvNNNNNNN.hstgr.cloud
+apply() { nginx -t && systemctl reload nginx || { rm /etc/nginx/sites-enabled/digiyatra; echo "FAILED: site removed again"; }; }
 
-# Port 80 only, for the certificate
+# 5a. Pilot password (hidden prompt) and private log files
+printf 'pilot:%s\n' "$(openssl passwd -6)" > /etc/nginx/digiyatra-pilot.htpasswd
+chown root:www-data /etc/nginx/digiyatra-pilot.htpasswd && chmod 640 /etc/nginx/digiyatra-pilot.htpasswd
+install -o www-data -g adm -m 640 /dev/null /var/log/nginx/digiyatra-access.log
+install -o www-data -g adm -m 640 /dev/null /var/log/nginx/digiyatra-error.log
+
+# 5b. Port 80, for the certificate request only (everything else answers 404)
+mkdir -p -m 755 /var/www/digiyatra-acme
 sed "s/__HOST__/$H/g" nginx/digiyatra-http.conf > /etc/nginx/sites-available/digiyatra
 ln -s /etc/nginx/sites-available/digiyatra /etc/nginx/sites-enabled/digiyatra
-nginx -t && systemctl reload nginx
+apply
+
+# 5c. Certificate: a test run first, then the real one
+certbot certonly --webroot -w /var/www/digiyatra-acme -d $H --dry-run
 certbot certonly --webroot -w /var/www/digiyatra-acme -d $H --deploy-hook 'systemctl reload nginx'
 
-# The HTTPS site
+# 5d. The HTTPS site
 sed "s/__HOST__/$H/g" nginx/digiyatra.conf > /etc/nginx/sites-available/digiyatra
-nginx -t && systemctl reload nginx
+apply
 ```
 
-If `nginx -t` fails, don't reload: remove the link `/etc/nginx/sites-enabled/digiyatra`. No firewall change is needed when ports 80 and 443 are already open. Add one line per client to the password file, so that access can be withdrawn individually.
+`apply` never reloads an invalid configuration and removes this site if the check fails. Don't leave a broken file in place: the next reload or reboot would affect every site. The certificate renews through the server's existing certbot timer. Add one line per client to the password file, so that access can be withdrawn individually.
 
 ## 6. Acceptance
 
+As root in `deploy/selfhost`. The scripts ask for passwords at hidden prompts and use synthetic data only.
+
 ```bash
-python3 deploy/selfhost/acceptance.py https://chat.example.in --user pilot --admin you@example.in          # free
-python3 deploy/selfhost/acceptance.py https://chat.example.in --user pilot --live                          # 15 billed questions
+U=https://digiyatra.srvNNNNNNN.hstgr.cloud
+python3 acceptance.py $U --user pilot --admin you@example.in       # free, no AI calls
+python3 acceptance.py $U --user pilot --live --max-inr 100         # exactly 15 billed questions
 bin/backup.sh && bin/restore-check.sh
 docker compose restart backend frontend && docker compose ps
 docker ps --format '{{.Names}}\t{{.Status}}' | sort | diff /root/digiyatra-before.txt -    # only digiyatra-* lines are new
 ```
+
+The live test covers nine questions (three providers in English, Hindi and Hinglish), four knowledge answers, one curated video and one feedback vote. Its worst case is INR 7.47 at the application's configured prices; it stops at 15 questions and refuses to start above the budget. Compare the dashboard's cost page with the providers' own usage pages afterwards.
 
 Status texts such as "Up 3 days" change on their own; look for other containers that are missing or recently restarted.
 

@@ -12,7 +12,11 @@ All commands run as root in `deploy/selfhost`, unless stated otherwise. They tou
 | Memory and CPU | `docker stats --no-stream $(docker compose ps -q)` |
 | Knowledge, usage and cost | `docker compose run --rm knowledge-sync python -m app.cli ops-report` |
 
-Logs hold no message text. The Nginx access log holds visitor addresses, which are personal data: restrict access to it and agree a retention period with the compliance owner (CERT-In's 2022 Directions refer to 180 days, while common Nginx log rotation keeps about 14).
+**What logs contain:** no message text, personal data, passwords, keys, pilot user names or query strings. The Nginx access log keeps only the visitor's network (for example `203.0.113.0`), and its error log only critical messages. PostgreSQL logs errors without the statement or row values.
+
+The price of this privacy is that a single visitor can't be traced from these logs, and a blocked or failed request shows up only as a status code. CERT-In's 2022 Directions refer to keeping logs for 180 days, while common Nginx log rotation keeps about 14: agree both points with the compliance owner.
+
+The application allows 20 requests per minute per public address, so people in one office share that limit during a demonstration.
 
 ## Knowledge synchronisation
 
@@ -30,7 +34,7 @@ docker compose run --rm knowledge-sync python -m app.cli sync-rollback       # b
 ```
 
 - The first run after the import collects every source, so expect many pending records.
-- YouTube collection is off (`yt-channel-digiyatrafoundation`). The eight curated video links are part of the application and need no collection. Don't run `sync-enable` for that source.
+- YouTube collection is off twice: the source is disabled in the database, and `YOUTUBE_COLLECTION_ENABLED=false` stops every YouTube request even if someone enables it. The eight curated video links are part of the application and need no collection.
 - **International trial:** it ends on **31 December 2026**. From 1 January 2027 the assistant stops presenting it as open. Extend it only by reviewing and publishing new official information, never by changing a date.
 
 ## Backups
@@ -65,7 +69,7 @@ docker compose build && docker compose up -d
 
 To go back, put the earlier `DY_RELEASE` in `.env` and run `docker compose up -d`: its images are still on the server. If the newer release added a database migration, restore the backup as well.
 
-Updating the pinned base images is part of normal patching: change the digests in `compose.yaml` and `frontend/Dockerfile`, then rebuild with `docker compose build --pull`. **Node.js 20 no longer receives security updates**; the application is tested on it, so plan and test a move to a supported version before any open launch.
+Updating the pinned base images is part of normal patching: change the digests in `compose.yaml` and `frontend/Dockerfile`, then rebuild with `docker compose build --pull`. The frontend runs on Node.js 24 LTS, which is supported until 30 April 2028.
 
 ## Credentials
 
@@ -77,16 +81,15 @@ Updating the pinned base images is part of normal patching: change the digests i
 | Proxy secret | Put the same new value in `secrets/backend.env` and `secrets/frontend.env`, then `docker compose up -d` |
 | Database role password | `docker compose exec db psql -U postgres -c '\password dy_runtime'`, then update that role's URL in `secrets/` and `docker compose up -d` |
 
-## Analytics retention (13 months), after approval
+## Analytics retention (13 months)
 
-It is prepared but **off**. Once the owner has approved the period in writing:
+The owner approved this for the self-hosted deployment on 2026-12-22, and it is **on**: the backend itself deletes older usage records, at start-up and then regularly. The new database starts empty, so nothing is deleted before early 2028. Preview it with:
 
 ```bash
-docker compose run --rm backend python -m app.cli analytics-retention --dry-run    # what would be deleted
-echo 'ANALYTICS_RETENTION_ENABLED=true' >> .env && docker compose up -d backend
+docker compose run --rm backend python -m app.cli analytics-retention --dry-run
 ```
 
-The backend then deletes older usage records by itself. Set it back to `false` to stop. Deleted rows come back only from a backup.
+To stop it, put `ANALYTICS_RETENTION_ENABLED=false` in `.env` and run `docker compose up -d backend`. The approval doesn't cover the hosted Railway deployment, where it stays off.
 
 ## Incidents
 
